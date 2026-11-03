@@ -26,7 +26,7 @@ _CONFIG_PATH = XDG_CONFIG_DIR / "config.toml"
 
 
 _PATH_KEYS = ("models_dir", "download_dir")
-_BACKEND_CHOICES = ("mlx", "omlx")
+_BACKEND_CHOICES = ("mlx", "omlx", "anthropic")
 
 
 class ConfigPatch(BaseModel):
@@ -105,7 +105,7 @@ async def put_config(patch: ConfigPatch, request: Request):
         raise HTTPException(status_code=400, detail="backend_host must not be empty")
     if "model_backend" in updates and updates["model_backend"] not in _BACKEND_CHOICES:
         raise HTTPException(
-            status_code=400, detail="model_backend must be 'mlx' or 'omlx'"
+            status_code=400, detail="model_backend must be 'mlx', 'omlx' or 'anthropic'"
         )
     if "max_output_tokens" in updates and not (64 <= updates["max_output_tokens"] <= 131072):
         raise HTTPException(

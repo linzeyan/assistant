@@ -39,6 +39,26 @@ def _loop(llm, tmp_path, approval_required: bool) -> AgentLoop:
     )
 
 
+async def test_backend_wire_content_is_kept_on_the_tool_turn(tmp_path):
+    # WHY: the Anthropic backend can only replay a reply's signed thinking if the loop stores
+    # the reply's blocks with the turn; it is backend plumbing, never a client event.
+    wire = [{"type": "thinking", "thinking": "", "signature": "s"},
+            {"type": "tool_use", "id": "c1", "name": "list_dir", "input": {}}]
+    llm = FakeLLM(
+        [
+            [{"type": "assistant_content", "blocks": wire},
+             {"type": "tool_calls", "tool_calls": [{"id": "c1", "name": "list_dir",
+                                                    "arguments": {}}]}],
+            [{"type": "text", "content": "done"}],
+        ]
+    )
+    session = Session(id="s1")
+    events = await _collect(_loop(llm, tmp_path, approval_required=False).run(session, "go", "m"))
+    assert "assistant_content" not in [e["type"] for e in events]
+    tool_turn = next(m for m in session.messages if m.get("tool_calls"))
+    assert tool_turn["anthropic_content"] == wire
+
+
 async def test_tool_progress_events_streamed(tmp_path):
     # WHY: a long tool (video denoising) must not look frozen. Ticks reported via
     # ctx.on_progress are surfaced as tool_progress events, ordered strictly between the

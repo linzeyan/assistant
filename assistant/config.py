@@ -73,6 +73,8 @@ class Settings(BaseSettings):
     # --- model backend selection ---
     # "mlx": native in-process MLX (mlx-lm), no external server — the default, so the
     #        app needs no omlx install. "omlx": external omlx server (connect-or-spawn).
+    #        "anthropic": Claude over the Anthropic Messages API — cloud, so opt-in only;
+    #        needs the [anthropic] extra and anthropic_api_key.
     model_backend: str = "mlx"
     # Off by default: only models under the configured model dir(s) are listed, so the
     # catalogue reflects what the user actually placed there. Opt in to also surface the
@@ -85,6 +87,14 @@ class Settings(BaseSettings):
     omlx_api_key: str | None = None
     omlx_bin: str | None = None  # explicit path; otherwise auto-detected (Homebrew)
     omlx_autostart: bool = True  # spawn `omlx serve` if not already running
+
+    # --- anthropic model backend ---
+    # Pass it as ASSISTANT_ANTHROPIC_API_KEY rather than in config.toml, which the GUI rewrites.
+    anthropic_api_key: str | None = None
+    anthropic_effort: str = "high"  # low | medium | high | xhigh | max
+    # Ceiling for the window compaction plans against. Models offer 1M, but each loop iteration
+    # resends the whole history, so a smaller window bounds what one call can cost.
+    anthropic_context_cap: int = 200_000
     models_dir: Path = XDG_DATA_DIR / "models"
     # Additional directories to scan for models, beyond the primary models_dir. Lets the
     # user point at pre-existing model collections without moving them.

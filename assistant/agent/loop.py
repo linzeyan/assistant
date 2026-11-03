@@ -293,6 +293,7 @@ class AgentLoop:
                     return
                 text_parts: list[str] = []
                 tool_calls: list[dict] | None = None
+                wire_content: list[dict] | None = None
                 truncated = False
                 step = TraceStep() if trace is not None else None
 
@@ -315,6 +316,10 @@ class AgentLoop:
                             break
                     elif ev["type"] == "tool_calls":
                         tool_calls = ev["tool_calls"]
+                    elif ev["type"] == "assistant_content":
+                        # The backend's own wire form of this reply (Anthropic: with its
+                        # thinking), echoed back verbatim on the rest of this turn.
+                        wire_content = ev["blocks"]
                     elif ev["type"] == "usage":
                         # Token counts for the Anthropic compat route only; the GUI/gateway SSE has
                         # no use for them. Swallow here so it doesn't reach the client. (A future
@@ -400,7 +405,9 @@ class AgentLoop:
                     }
                     return
 
-                session.messages.append(self._assistant_tool_msg(text_parts, tool_calls))
+                session.messages.append(
+                    self._assistant_tool_msg(text_parts, tool_calls, wire_content)
+                )
                 if trace is not None:
                     step.model_text = "".join(text_parts)
                     step.parsed_calls = [
@@ -657,8 +664,10 @@ class AgentLoop:
         return out
 
     @staticmethod
-    def _assistant_tool_msg(text_parts: list[str], tool_calls: list[dict]) -> dict:
-        return {
+    def _assistant_tool_msg(
+        text_parts: list[str], tool_calls: list[dict], wire_content: list[dict] | None = None
+    ) -> dict:
+        msg = {
             "role": "assistant",
             "content": "".join(text_parts) or None,
             "tool_calls": [
@@ -673,6 +682,9 @@ class AgentLoop:
                 for tc in tool_calls
             ],
         }
+        if wire_content is not None:
+            msg["anthropic_content"] = wire_content
+        return msg
 
     def set_max_output_tokens(self, n: int) -> None:
         """Live-update the per-turn generation ceiling (GUI Settings edit; takes effect next

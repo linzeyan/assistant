@@ -112,6 +112,31 @@ def _build_model_service(settings: Settings, per_model=None, fusion=None):
 
         return service, cleanup
 
+    if settings.model_backend == "anthropic":
+        if not settings.anthropic_api_key:
+            # Fail at boot, not on the first chat: the SDK would otherwise fall back to whatever
+            # credentials the environment holds and bill a different account.
+            raise RuntimeError(
+                "model_backend 'anthropic' needs anthropic_api_key (ASSISTANT_ANTHROPIC_API_KEY)"
+            )
+        import anthropic
+
+        from assistant.models.anthropic_service import AnthropicModelService
+
+        service = AnthropicModelService(
+            # More retries than the SDK's 2: an agent turn makes dozens of calls, and one dropped
+            # connection (observed: ~30 s outage) otherwise ends the whole turn. The SDK backs off
+            # exponentially and only retries connection errors, 408/409/429 and 5xx.
+            anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, max_retries=8),
+            effort=settings.anthropic_effort,
+            context_cap=settings.anthropic_context_cap,
+        )
+
+        async def cleanup() -> None:
+            await service.stop()
+
+        return service, cleanup
+
     from assistant.models.mlx_service import MlxModelService
 
     service = MlxModelService(

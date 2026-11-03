@@ -47,6 +47,9 @@ dev = [
     "pytest>=9.0.3,<10.0",
     "pytest-asyncio>=1.0,<2.0",
 ]
+# Cloud opt-in: Claude through the Anthropic Messages API (model_backend = "anthropic").
+# Deliberately not in [all] — that set is what the app manages locally, and this one needs a key.
+anthropic = ["anthropic>=2.3,<3.0"]
 
 [project.scripts]
 assistant-server = "assistant.main:run"
