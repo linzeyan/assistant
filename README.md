@@ -1,5 +1,7 @@
 # Assistant
 
+English | [正體中文](README.zh-TW.md)
+
 **Your own AI assistant, running entirely on your Mac.**
 
 Assistant turns an Apple Silicon Mac into a private, full-featured AI workstation: a
@@ -47,7 +49,7 @@ video generation — all powered by local [MLX](https://github.com/ml-explore/ml
 
 You need a **Mac with Apple Silicon (M-series) on macOS 14+**.
 
-**Option A — download the app**: grab `Assistant.app` from
+**Option A — install the app**: `brew install --cask linzeyan/tools/assistant`, or grab `Assistant.app` from
 [Releases](../../releases) (when available). On first launch a **Setup** screen
 installs everything the backend needs into a self-contained environment — no manual
 Python setup.

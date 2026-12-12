@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Assistant：完全在你 Mac 上執行的私人 AI 助理</title>
+<meta name="description" content="Assistant 是 Apple Silicon Mac 的原生 AI 助理：本機 MLX 模型、需要你核准才動手的 agent、長期記憶，不需要雲端、帳號或 API key。">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Assistant：完全在你 Mac 上執行的私人 AI 助理">
+<meta property="og:description" content="本機 MLX 模型，agent 每個動作都先問你。不需要雲端、帳號或 API key。">
+<meta property="og:url" content="https://linzeyan.github.io/assistant/">
+<meta property="og:image" content="https://linzeyan.github.io/assistant/icon.png">
+<link rel="icon" type="image/png" href="icon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="#top"><img src="icon.png" alt="" width="36" height="36">Assistant</a>
+  <nav class="links" aria-label="主要">
+    <a class="opt" href="#features">功能</a>
+    <a class="opt" href="#claude-code">Claude Code</a>
+    <a href="#install">安裝</a>
+    <a href="https://github.com/linzeyan/assistant">GitHub</a>
+  </nav>
+</div></header>
+
+<main id="top">
+<div class="hero"><div class="wrap grid">
+  <div>
+    <span class="eyebrow">for Apple Silicon Mac</span>
+    <h1>你自己的 AI 助理，<em>只住在你的 Mac 裡</em></h1>
+    <p class="lead">原生 macOS app，搭配本機 MLX 模型。它能讀寫檔案、執行指令、搜尋程式碼，但每一個會改動東西的動作，都要先經過你的核准。不需要雲端、帳號或 API key，對話不會離開這台 Mac。</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/linzeyan/assistant/releases/tag/v0.5.0">下載 v0.5.0</a>
+      <a class="btn ghost" href="#install">安裝方式</a>
+    </div>
+    <p class="meta">macOS 14+ · Apple Silicon（M 系列）</p>
+  </div>
+  <div class="approve" role="img" aria-label="核准列範例：agent 要執行 make test，畫面顯示核准與拒絕兩個按鈕">
+    <div class="bar"><i></i>agent · 等待你的決定</div>
+    <div class="body"><span class="d">think</span> 先跑測試確認目前狀態<br><span class="d">tool</span> shell<br><span class="d">run&nbsp;</span> make test</div>
+    <div class="ask"><span>這個動作會執行指令</span><div><b class="no">拒絕</b><b class="ok">核准</b></div></div>
+  </div>
+</div></div>
+
+<section class="alt" id="how"><div class="wrap">
+  <span class="eyebrow">架構</span>
+  <h2>三個入口，同一個本機後端</h2>
+  <p class="sub">推論用 MLX 在裝置上完成，後端預設只聽 loopback。沒有網路也能用，搭飛機也行。</p>
+  <div class="flow">
+    <div class="n"><b>入口</b>macOS app<br>Telegram<br>Claude Code</div>
+    <div class="ar" aria-hidden="true">→</div>
+    <div class="n core"><b>本機後端</b><code>127.0.0.1:9981</code></div>
+    <div class="ar" aria-hidden="true">→</div>
+    <div class="n"><b>本機模型</b>MLX，在裝置上推論</div>
+  </div>
+</div></section>
+
+<section id="features"><div class="wrap">
+  <span class="eyebrow">功能</span>
+  <h2>不只是聊天，是會動手、但先問你的 agent</h2>
+  <div class="feat">
+    <div class="card"><h3>思考、用工具、觀察</h3><p>讀寫與編輯檔案、執行 shell 指令、搜尋程式碼與網路、呼叫媒體工具。所有會改動東西的動作都顯示核准或拒絕列，也能用 allow / deny / ask 規則預先放行或封鎖。</p></div>
+    <div class="card"><h3>記得你</h3><p>檔案式的長期記憶，agent 每一輪都會寫入與回想；安裝 embeddings 擴充後支援語意搜尋。</p></div>
+    <div class="card"><h3>可以教它</h3><p>放進 <code>SKILL.md</code> 技能，agent 會自己發現與使用，甚至在你核准後自己寫新技能。</p></div>
+    <div class="card"><h3>多模態</h3><p>生成圖片（FLUX）與影片（Wan / LTX）、讀圖、語音轉文字與文字轉語音。每項都是選配，沒裝時顯示不可用，不會讓後端崩潰。</p></div>
+    <div class="card"><h3>隨身帶著走</h3><p>選配的 Telegram gateway 把同一個 agent 帶到手機，語音訊息可以語音進、語音出。預設拒絕所有人，只有白名單內的使用者能用。</p></div>
+    <div class="card"><h3>穩定不掉線</h3><p>長對話自動壓縮、提示前綴做 KV cache 加速後續回合、對話跨重啟保存；app 會監督後端，掛掉就重啟。</p></div>
+  </div>
+</div></section>
+
+<section class="alt" id="claude-code"><div class="wrap two">
+  <div>
+    <span class="eyebrow">相容 API</span>
+    <h2>讓 Claude Code 用你的本機模型</h2>
+    <p class="sub">後端提供 Anthropic 相容的 <code>/v1/messages</code>（串流、非串流、工具），也支援 OpenAI 風格的 <code>/v1/chat/completions</code>。</p>
+    <ul>
+      <li><b>模型名稱模糊比對</b>：短 id、basename 或片段都行，不必加 <code>mlx-community/</code> 前綴。</li>
+      <li><b>挑會呼叫工具的模型</b>：Coder / Instruct 系列較合適，Models 分頁會替已知不擅長工具的模型標上警告。</li>
+    </ul>
+  </div>
+  <pre><span class="c"># 指向本機後端</span>
+export ANTHROPIC_BASE_URL=http://127.0.0.1:9981
+export ANTHROPIC_API_KEY=local
+export ANTHROPIC_MODEL=Qwen3-Coder-30B-A3B-Instruct-8bit
+claude</pre>
+</div></section>
+
+<section id="app"><div class="wrap">
+  <span class="eyebrow">app 分頁</span>
+  <h2>七個分頁，各管一件事</h2>
+  <div class="tablewrap"><table>
+    <thead><tr><th>分頁</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td><b>Chat</b></td><td>選模型就能對話，回覆即時串流；推理與工具呼叫預設摺疊，生成的圖片與影片直接預覽。過去的對話可從 Conversations 重新開啟。</td></tr>
+      <tr><td><b>Models</b></td><td>載入、卸載、切換使用中的模型（LRU 池控制記憶體），調整每個模型的取樣設定，刪除權重。</td></tr>
+      <tr><td><b>Downloads</b></td><td>用 repo id 從 Hugging Face 下載模型，顯示即時進度。</td></tr>
+      <tr><td><b>Skills</b></td><td>瀏覽、建立、編輯、匯入、重新載入技能。內建技能唯讀，自己的可編輯。</td></tr>
+      <tr><td><b>Memory</b></td><td>檢視、搜尋、新增、移除長期記憶。</td></tr>
+      <tr><td><b>Settings</b></td><td>依性質分成 Backend、Agent、Gateways（Telegram token 與白名單）、Advanced。</td></tr>
+      <tr><td><b>Status</b></td><td>後端連線狀態、使用中的模型後端與執行環境檢查摘要。</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section class="alt" id="extras"><div class="wrap">
+  <span class="eyebrow">選配擴充</span>
+  <h2>需要才裝，沒裝也不會壞</h2>
+  <p class="sub">打包版 app 可在 Setup 畫面按需安裝；從原始碼建置則用下列 make target，<code>make install</code> 一次全裝。</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>功能</th><th>Make target</th><th>由誰提供</th></tr></thead>
+    <tbody>
+      <tr><td>圖片生成</td><td><code>make setup-images</code></td><td>mflux（FLUX）</td></tr>
+      <tr><td>文字生成影片</td><td><code>make setup-video</code></td><td>mlx-video（Wan / LTX）</td></tr>
+      <tr><td>讀圖（vision）</td><td><code>make setup-vlm</code></td><td>mlx-vlm</td></tr>
+      <tr><td>語音轉文字與文字轉語音</td><td><code>make setup-audio</code></td><td>mlx-audio</td></tr>
+      <tr><td>語意記憶搜尋</td><td><code>make setup-embeddings</code></td><td>mlx-embeddings</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+
+<section id="install"><div class="wrap">
+  <span class="eyebrow">安裝</span>
+  <h2>需要 Apple Silicon Mac，macOS 14 以上</h2>
+  <div class="install">
+    <div class="card">
+      <h3>下載 app</h3>
+      <p>用 Homebrew：</p>
+      <pre>brew install --cask linzeyan/tools/assistant</pre>
+      <p>或從 GitHub Releases 取得 v0.5.0 的 <code>Assistant.app</code>。第一次開啟時 Setup 畫面會把後端需要的東西裝進獨立環境，不必自己設定 Python。</p>
+      <p>目前是 ad-hoc 簽署，第一次請在 app 上按右鍵，選「打開」。</p>
+      <p style="margin-top:20px"><a class="btn primary" href="https://github.com/linzeyan/assistant/releases/tag/v0.5.0">前往 v0.5.0 Releases</a></p>
+    </div>
+    <div class="card">
+      <h3>從原始碼建置</h3>
+      <p>需要 <a href="https://docs.astral.sh/uv/">uv</a> 與 Xcode Command Line Tools。</p>
+      <pre>make setup-mlx   <span class="c"># 後端與本機 MLX 推論，足以對話</span>
+make app-run     <span class="c"># 建置並啟動 app，自動啟動後端</span></pre>
+    </div>
+  </div>
+  <p class="sub">接著打開 Downloads 分頁，下載一個 MLX 模型（例如 <code>mlx-community/Qwen3-Coder-30B-A3B-Instruct-8bit</code>），回到 Chat 分頁選它就能開始。</p>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  <span>Assistant v0.5.0</span>
+  <span><a href="https://github.com/linzeyan/assistant">GitHub</a> · <a href="https://github.com/linzeyan/assistant/releases">Releases</a></span>
+</div></footer>
+</body>
+</html>
