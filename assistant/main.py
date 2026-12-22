@@ -117,7 +117,8 @@ def _build_model_service(settings: Settings, per_model=None, fusion=None):
             # Fail at boot, not on the first chat: the SDK would otherwise fall back to whatever
             # credentials the environment holds and bill a different account.
             raise RuntimeError(
-                "model_backend 'anthropic' needs anthropic_api_key (ASSISTANT_ANTHROPIC_API_KEY)"
+                "model_backend 'anthropic' needs anthropic_api_key "
+                "(Settings ▸ Backend, or ASSISTANT_ANTHROPIC_API_KEY)"
             )
         import anthropic
 

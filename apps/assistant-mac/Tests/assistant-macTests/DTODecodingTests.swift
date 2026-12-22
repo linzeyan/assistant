@@ -44,7 +44,9 @@ struct DTODecodingTests {
              "hf_hub_disable_xet":true,"hf_hub_download_timeout":120,"hf_download_max_workers":4,
              "config_path":"/c",
              "telegram_configured":true,"telegram_token_masked":"1234…wxyz",
-             "telegram_allowed_users":[7,8],"telegram_running":true,"telegram_error":null}
+             "telegram_allowed_users":[7,8],"telegram_running":true,"telegram_error":null,
+             "anthropic_configured":true,"anthropic_api_key_masked":"sk-a…mnop",
+             "anthropic_effort":"xhigh","anthropic_installed":false}
             """)
         #expect(dto.modelsDir == "/m")
         #expect(dto.downloadDir == "/d")
@@ -64,6 +66,10 @@ struct DTODecodingTests {
         #expect(dto.telegramAllowedUsers == [7, 8])
         #expect(dto.telegramRunning)
         #expect(dto.telegramError == nil)
+        #expect(dto.anthropicConfigured)
+        #expect(dto.anthropicApiKeyMasked == "sk-a…mnop")
+        #expect(dto.anthropicEffort == "xhigh")
+        #expect(!dto.anthropicInstalled)
     }
 
     @Test func gatewayAllowlistParsesCommaSeparatedIds() throws {

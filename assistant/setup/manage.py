@@ -46,6 +46,7 @@ FEATURES: dict[str, dict[str, str]] = {
         # numbers would drive a meaningless "update available" badge.
         "spec": "git+https://github.com/Blaizzy/mlx-video.git",
     },
+    "anthropic": {"package": "anthropic", "module": "anthropic", "label": "Claude API (anthropic)"},
 }
 
 

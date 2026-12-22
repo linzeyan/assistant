@@ -89,7 +89,8 @@ class Settings(BaseSettings):
     omlx_autostart: bool = True  # spawn `omlx serve` if not already running
 
     # --- anthropic model backend ---
-    # Pass it as ASSISTANT_ANTHROPIC_API_KEY rather than in config.toml, which the GUI rewrites.
+    # Set from Settings ▸ Backend (PUT /config, stored owner-only in config.toml) or
+    # ASSISTANT_ANTHROPIC_API_KEY, which wins over config.toml.
     anthropic_api_key: str | None = None
     anthropic_effort: str = "high"  # low | medium | high | xhigh | max
     # Ceiling for the window compaction plans against. Models offer 1M, but each loop iteration

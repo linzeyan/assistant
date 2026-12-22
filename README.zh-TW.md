@@ -140,7 +140,7 @@ cd drive
 | 欄位 | 預設 | 說明 |
 |-------|---------|-------|
 | `backend_host` / `backend_port` | `127.0.0.1` / `9981` | host 設成 `0.0.0.0` 會開放到區網；這需要 `ssl_certfile` 和 `ssl_keyfile`（沒有的話後端拒絕啟動），遠端用戶端還要 `api_token`。 |
-| `model_backend` | `mlx` | 在同一個 process 裡原生推論；或用 `omlx` 接外部伺服器。 |
+| `model_backend` | `mlx` | 在同一個 process 裡原生推論；用 `omlx` 接外部伺服器；或用 `anthropic` 經 Anthropic API 跑 Claude（key 在 Settings ▸ Backend 設，或 `ASSISTANT_ANTHROPIC_API_KEY`）。 |
 | `models_dir` / `download_dir` | `~/.local/share/assistant/models` | 下載的模型放在會被找到的地方。 |
 | `approval_required` | `true` | 會改變東西的工具、寫入記憶、讀取工作目錄以外的檔案，都要人工核准。 |
 | `approval_rules` | （無） | 依工具與資源設定 allow／deny／ask 萬用字元規則；第一條符合的生效。 |

@@ -83,6 +83,7 @@ struct StatusScreen: View {
         switch controller.status?.modelBackend {
         case "mlx": return "Model backend · native MLX"
         case "omlx": return "Model backend · omlx"
+        case "anthropic": return "Model backend · Claude API"
         case let other?: return "Model backend · \(other)"
         default: return "Model backend"
         }

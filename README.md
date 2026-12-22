@@ -165,7 +165,7 @@ Key defaults:
 | Field | Default | Notes |
 |-------|---------|-------|
 | `backend_host` / `backend_port` | `127.0.0.1` / `9981` | Set host to `0.0.0.0` to expose on the LAN; that needs `ssl_certfile` + `ssl_keyfile` (the backend refuses to start without them) and an `api_token` for remote clients. |
-| `model_backend` | `mlx` | Native in-process inference; or `omlx` for an external server. |
+| `model_backend` | `mlx` | Native in-process inference; `omlx` for an external server; or `anthropic` for Claude over the Anthropic API (set the key in Settings ▸ Backend, or `ASSISTANT_ANTHROPIC_API_KEY`). |
 | `models_dir` / `download_dir` | `~/.local/share/assistant/models` | Downloads land where models are discovered. |
 | `approval_required` | `true` | Require human approval for mutating tools, memory writes, and reads outside the workspace. |
 | `approval_rules` | (none) | Wildcard allow/deny/ask rules per tool + resource; first match wins. |

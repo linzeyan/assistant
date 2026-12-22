@@ -307,6 +307,11 @@ struct ConfigDTO: Decodable {
     let telegramAllowedUsers: [Int]
     let telegramRunning: Bool
     let telegramError: String?
+    // Claude backend: the key is masked like the Telegram token.
+    let anthropicConfigured: Bool
+    let anthropicApiKeyMasked: String?
+    let anthropicEffort: String
+    let anthropicInstalled: Bool
 
     enum CodingKeys: String, CodingKey {
         case configPath = "config_path"
@@ -329,6 +334,10 @@ struct ConfigDTO: Decodable {
         case telegramAllowedUsers = "telegram_allowed_users"
         case telegramRunning = "telegram_running"
         case telegramError = "telegram_error"
+        case anthropicConfigured = "anthropic_configured"
+        case anthropicApiKeyMasked = "anthropic_api_key_masked"
+        case anthropicEffort = "anthropic_effort"
+        case anthropicInstalled = "anthropic_installed"
     }
 }
 

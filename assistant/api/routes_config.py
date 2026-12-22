@@ -9,6 +9,7 @@ swap report ``restart_required`` (repoint-only; existing files are never moved).
 
 from __future__ import annotations
 
+import importlib.util
 import tomllib
 from pathlib import Path
 
@@ -27,6 +28,12 @@ _CONFIG_PATH = XDG_CONFIG_DIR / "config.toml"
 
 _PATH_KEYS = ("models_dir", "download_dir")
 _BACKEND_CHOICES = ("mlx", "omlx", "anthropic")
+_EFFORT_CHOICES = ("low", "medium", "high", "xhigh", "max")
+
+
+def _anthropic_installed() -> bool:
+    importlib.invalidate_caches()  # a Managed tools install lands while this process runs
+    return importlib.util.find_spec("anthropic") is not None
 
 
 class ConfigPatch(BaseModel):
@@ -50,6 +57,10 @@ class ConfigPatch(BaseModel):
     # An empty token clears it (stops the gateway).
     telegram_token: str | None = None
     telegram_allowed_users: list[int] | None = None
+    # Claude backend: an empty key clears it.
+    anthropic_api_key: str | None = None
+    anthropic_effort: str | None = None
+    anthropic_context_cap: int | None = None
 
 
 @router.get("/config")
@@ -70,6 +81,11 @@ async def get_config(request: Request):
         "hf_hub_disable_xet": s.hf_hub_disable_xet,
         "hf_hub_download_timeout": s.hf_hub_download_timeout,
         "hf_download_max_workers": s.hf_download_max_workers,
+        "anthropic_configured": bool(s.anthropic_api_key),
+        "anthropic_api_key_masked": gateway_lifecycle.mask_token(s.anthropic_api_key),
+        "anthropic_effort": s.anthropic_effort,
+        "anthropic_context_cap": s.anthropic_context_cap,
+        "anthropic_installed": _anthropic_installed(),
         "config_path": str(_CONFIG_PATH),
         **gateway_lifecycle.status(request.app),  # telegram_* (token masked)
     }
@@ -138,10 +154,46 @@ async def put_config(patch: ConfigPatch, request: Request):
                 status_code=400, detail="telegram_token must not contain whitespace."
             )
         updates["telegram_token"] = token  # normalise; "" clears the gateway
+    if "anthropic_api_key" in updates:
+        key = updates["anthropic_api_key"].strip()
+        if any(c.isspace() for c in key):
+            raise HTTPException(
+                status_code=400, detail="anthropic_api_key must not contain whitespace."
+            )
+        updates["anthropic_api_key"] = key
+    if "anthropic_effort" in updates and updates["anthropic_effort"] not in _EFFORT_CHOICES:
+        raise HTTPException(
+            status_code=400,
+            detail="anthropic_effort must be one of " + ", ".join(_EFFORT_CHOICES),
+        )
+    if "anthropic_context_cap" in updates and not (
+        8192 <= updates["anthropic_context_cap"] <= 1_000_000
+    ):
+        raise HTTPException(
+            status_code=400, detail="anthropic_context_cap must be 8192–1000000"
+        )
 
     existing: dict = {}
     if _CONFIG_PATH.is_file():
         existing = tomllib.loads(_CONFIG_PATH.read_text())
+
+    settings = request.app.state.settings
+    target_backend = updates.get(
+        "model_backend", existing.get("model_backend", settings.model_backend)
+    )
+    if target_backend == "anthropic" and updates.keys() & {"model_backend", "anthropic_api_key"}:
+        if not updates.get("anthropic_api_key", settings.anthropic_api_key):
+            raise HTTPException(
+                status_code=400,
+                detail="The Claude backend needs an Anthropic API key — set one first.",
+            )
+        if not _anthropic_installed():
+            raise HTTPException(
+                status_code=400,
+                detail="The Claude backend needs the anthropic package — install "
+                "'Claude API (anthropic)' under Managed tools first.",
+            )
+
     existing.update(updates)
     write_private(_CONFIG_PATH, tomli_w.dumps(existing))  # holds telegram_token / api_token
 
@@ -166,6 +218,7 @@ async def put_config(patch: ConfigPatch, request: Request):
 _DISCOVERY_KEYS = frozenset({"models_dir", "download_dir", "extra_model_dirs", "hf_cache"})
 _RESTART_KEYS = frozenset({"backend_host", "backend_port", "model_backend"})
 _GATEWAY_KEYS = frozenset({"telegram_token", "telegram_allowed_users"})
+_ANTHROPIC_KEYS = frozenset({"anthropic_api_key", "anthropic_effort", "anthropic_context_cap"})
 _DOWNLOAD_KEYS = frozenset(
     {"hf_hub_disable_xet", "hf_hub_download_timeout", "hf_download_max_workers"}
 )
@@ -232,6 +285,12 @@ def _apply_live(request: Request, updates: dict) -> bool:
         settings.telegram_token = updates["telegram_token"] or None
     if "telegram_allowed_users" in updates:
         settings.telegram_allowed_users = list(updates["telegram_allowed_users"])
+    if "anthropic_api_key" in updates:
+        settings.anthropic_api_key = updates["anthropic_api_key"] or None
+    if "anthropic_effort" in updates:
+        settings.anthropic_effort = updates["anthropic_effort"]
+    if "anthropic_context_cap" in updates:
+        settings.anthropic_context_cap = updates["anthropic_context_cap"]
 
     if updates.keys() & _DISCOVERY_KEYS:
         service = getattr(request.app.state, "model_service", None)
@@ -243,4 +302,9 @@ def _apply_live(request: Request, updates: dict) -> bool:
                 include_hf_cache=settings.hf_cache,
             )
 
-    return bool(updates.keys() & _RESTART_KEYS)
+    # The Claude client is built at boot, so its settings only reach a running Claude backend
+    # through a restart.
+    anthropic_restart = settings.model_backend == "anthropic" and bool(
+        updates.keys() & _ANTHROPIC_KEYS
+    )
+    return bool(updates.keys() & _RESTART_KEYS) or anthropic_restart

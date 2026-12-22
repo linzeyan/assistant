@@ -281,3 +281,82 @@ def test_put_config_rejects_out_of_range_download_tunables(tmp_path, monkeypatch
         bad_timeout = client.put("/config", json={"hf_hub_download_timeout": 0})
         bad_workers = client.put("/config", json={"hf_download_max_workers": 99})
     assert bad_timeout.status_code == 400 and bad_workers.status_code == 400
+
+
+def _claude_client(tmp_path, monkeypatch, *, sdk=True):
+    cfg = tmp_path / "config.toml"
+    monkeypatch.setattr(routes_config, "_CONFIG_PATH", cfg)
+    monkeypatch.setattr(routes_config, "_anthropic_installed", lambda: sdk)
+    app = create_app(Settings(models_dir=tmp_path / "models", anthropic_api_key=None))
+    return local_client(app), cfg
+
+
+def test_claude_key_set_from_settings_is_persisted_but_never_echoed(tmp_path, monkeypatch):
+    # The GUI must be able to switch to Claude with a pasted key; the key reaches config.toml
+    # (what the restarted backend boots from) but GET only ever shows a masked form.
+    client, cfg = _claude_client(tmp_path, monkeypatch)
+    key = "sk-ant-api03-abcdefghijklmnop"
+    with client:
+        resp = client.put(
+            "/config",
+            json={"model_backend": "anthropic", "anthropic_api_key": key, "anthropic_effort": "max"},
+        )
+        body = client.get("/config").json()
+    assert resp.status_code == 200 and resp.json()["restart_required"] is True
+    written = tomllib.loads(cfg.read_text())
+    assert written["anthropic_api_key"] == key
+    assert written["model_backend"] == "anthropic"
+    assert body["anthropic_configured"] is True
+    assert body["anthropic_api_key_masked"] == "sk-a…mnop"
+    assert key not in str(body)
+    assert body["anthropic_effort"] == "max"
+
+
+def test_claude_backend_refused_without_key(tmp_path, monkeypatch):
+    # Saving it anyway would leave a backend that raises at boot, so the GUI could no longer
+    # reach /config to fix it.
+    client, cfg = _claude_client(tmp_path, monkeypatch)
+    with client:
+        resp = client.put("/config", json={"model_backend": "anthropic"})
+    assert resp.status_code == 400
+    assert not cfg.exists()
+
+
+def test_claude_backend_refused_without_sdk(tmp_path, monkeypatch):
+    client, cfg = _claude_client(tmp_path, monkeypatch, sdk=False)
+    with client:
+        resp = client.put(
+            "/config", json={"model_backend": "anthropic", "anthropic_api_key": "sk-ant-x"}
+        )
+        body = client.get("/config").json()
+    assert resp.status_code == 400
+    assert "Managed tools" in resp.json()["detail"]
+    assert body["anthropic_installed"] is False
+
+
+def test_clearing_claude_key_refused_while_claude_is_selected(tmp_path, monkeypatch):
+    client, cfg = _claude_client(tmp_path, monkeypatch)
+    with client:
+        client.put("/config", json={"model_backend": "anthropic", "anthropic_api_key": "sk-ant-x"})
+        cleared = client.put("/config", json={"anthropic_api_key": ""})
+    assert cleared.status_code == 400
+    assert tomllib.loads(cfg.read_text())["anthropic_api_key"] == "sk-ant-x"
+
+
+def test_claude_settings_need_no_restart_on_a_local_backend(tmp_path, monkeypatch):
+    # Staging a key while still on MLX changes nothing that's running.
+    client, _ = _claude_client(tmp_path, monkeypatch)
+    with client:
+        resp = client.put("/config", json={"anthropic_api_key": "sk-ant-x"})
+    assert resp.status_code == 200 and resp.json()["restart_required"] is False
+
+
+def test_claude_settings_validated(tmp_path, monkeypatch):
+    client, _ = _claude_client(tmp_path, monkeypatch)
+    with client:
+        effort = client.put("/config", json={"anthropic_effort": "extreme"})
+        cap = client.put("/config", json={"anthropic_context_cap": 100})
+        spaced = client.put("/config", json={"anthropic_api_key": "sk ant"})
+    assert effort.status_code == 400
+    assert cap.status_code == 400
+    assert spaced.status_code == 400

@@ -27,6 +27,11 @@ struct SettingsScreen: View {
     @State private var savedNote: String?
     @State private var bindNote: String?
     @State private var backendKindNote: String?
+    @State private var anthropicKeyInput: String = ""
+    @State private var anthropicConfigured: Bool = false
+    @State private var anthropicKeyMasked: String?
+    @State private var anthropicEffort: String = "high"
+    @State private var anthropicInstalled: Bool = true
     @State private var agentNote: String?
     // Maintenance (clear logs / clear all conversations) — destructive, so gated behind a confirm.
     @State private var maintenanceNote: String?
@@ -99,8 +104,12 @@ struct SettingsScreen: View {
                 Picker("Engine", selection: $modelBackend) {
                     Text("Native MLX (mlx-lm)").tag("mlx")
                     Text("omlx (external server)").tag("omlx")
+                    Text("Claude (Anthropic API)").tag("anthropic")
                 }
                 .pickerStyle(.radioGroup)
+                if modelBackend == "anthropic" {
+                    claudeRows
+                }
                 if let backendKindNote {
                     Text(backendKindNote).font(.caption).foregroundStyle(.secondary)
                 }
@@ -109,7 +118,8 @@ struct SettingsScreen: View {
                 }
                 Text("Native MLX runs in-process (default, no extra install). omlx connects "
                     + "to — or spawns — an external `omlx serve`, so omlx must be installed "
-                    + "(e.g. Homebrew). Restart to apply.")
+                    + "(e.g. Homebrew). Claude runs in Anthropic's cloud: chats leave this Mac "
+                    + "and usage is billed to the key's account. Restart to apply.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
 
@@ -177,6 +187,45 @@ struct SettingsScreen: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    @ViewBuilder
+    private var claudeRows: some View {
+        let tool = preflight?.tools.first { $0.feature == "anthropic" }
+        if !(tool?.installed ?? anthropicInstalled) {
+            HStack(spacing: 10) {
+                Text("Claude needs the anthropic package.").foregroundStyle(.secondary)
+                Spacer()
+                if let tool {
+                    toolAction(tool, install: preflight?.installs.first { $0.feature == "anthropic" })
+                }
+            }
+        }
+        HStack(spacing: 10) {
+            Text("API key").foregroundStyle(.secondary)
+                .frame(width: labelWidth, alignment: .leading)
+            SecureField(
+                anthropicConfigured ? (anthropicKeyMasked ?? "set") : "sk-ant-…",
+                text: $anthropicKeyInput
+            )
+            .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+        }
+        HStack(spacing: 10) {
+            Text("Effort").foregroundStyle(.secondary)
+                .frame(width: labelWidth, alignment: .leading)
+            Picker("", selection: $anthropicEffort) {
+                Text("Low").tag("low")
+                Text("Medium").tag("medium")
+                Text("High").tag("high")
+                Text("Extra high").tag("xhigh")
+                Text("Max").tag("max")
+            }
+            .labelsHidden().fixedSize()
+            Spacer()
+        }
+        Text("The key is stored locally and never shown in full; leave it blank to keep the "
+            + "current one. Higher effort thinks longer and costs more per reply.")
+            .font(.caption2).foregroundStyle(.secondary)
     }
 
     private var agentTab: some View {
@@ -728,6 +777,10 @@ struct SettingsScreen: View {
             telegramTokenMasked = cfg.telegramTokenMasked
             telegramRunning = cfg.telegramRunning
             telegramError = cfg.telegramError
+            anthropicConfigured = cfg.anthropicConfigured
+            anthropicKeyMasked = cfg.anthropicApiKeyMasked
+            anthropicEffort = cfg.anthropicEffort
+            anthropicInstalled = cfg.anthropicInstalled
             configPath = cfg.configPath
         }
     }
@@ -890,10 +943,19 @@ struct SettingsScreen: View {
     }
 
     private func saveBackend() async {
+        let claude = modelBackend == "anthropic"
+        let key = anthropicKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            try await controller.client.putConfig(modelBackend: modelBackend)
+            // Blank key field = keep the current key; only send it when the user typed one.
+            try await controller.client.putConfig(
+                modelBackend: modelBackend,
+                anthropicApiKey: claude && !key.isEmpty ? key : nil,
+                anthropicEffort: claude ? anthropicEffort : nil
+            )
+            anthropicKeyInput = ""
             backendKindNote = "Saved — restarting on the \(modelBackend) backend…"
             await controller.restart()
+            await load()
             backendKindNote = controller.reachable
                 ? "Now running the \(modelBackend) backend."
                 : "Restarted, but not reachable yet — check the Status tab (is omlx installed?)."
