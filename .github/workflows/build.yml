@@ -10,7 +10,7 @@ on:
 jobs:
   test:
     name: Backend tests
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       # setup-uv publishes no major-version tag since v8, so it is pinned to a release commit.
@@ -31,7 +31,7 @@ jobs:
   # either the offending dep or an upper bound on requires-python; it is not "ignore it".
   deps:
     name: Dependency resolution (py${{ matrix.python }})
-    runs-on: macos-14
+    runs-on: macos-latest
     strategy:
       fail-fast: false # one bad interpreter shouldn't hide the state of the others
       matrix:
@@ -45,7 +45,7 @@ jobs:
 
   package:
     name: Package macOS app
-    runs-on: macos-14
+    runs-on: macos-26
     # A broken user-facing resolve must not produce a release artifact.
     needs: [test, deps]
     permissions:
