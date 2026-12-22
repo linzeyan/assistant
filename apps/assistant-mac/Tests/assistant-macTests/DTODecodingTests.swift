@@ -46,7 +46,7 @@ struct DTODecodingTests {
              "telegram_configured":true,"telegram_token_masked":"1234…wxyz",
              "telegram_allowed_users":[7,8],"telegram_running":true,"telegram_error":null,
              "anthropic_configured":true,"anthropic_api_key_masked":"sk-a…mnop",
-             "anthropic_effort":"xhigh","anthropic_installed":false}
+             "anthropic_effort":"xhigh","anthropic_max_output_tokens":64000,"anthropic_installed":false}
             """)
         #expect(dto.modelsDir == "/m")
         #expect(dto.downloadDir == "/d")
@@ -69,6 +69,7 @@ struct DTODecodingTests {
         #expect(dto.anthropicConfigured)
         #expect(dto.anthropicApiKeyMasked == "sk-a…mnop")
         #expect(dto.anthropicEffort == "xhigh")
+        #expect(dto.anthropicMaxOutputTokens == 64000)
         #expect(!dto.anthropicInstalled)
     }
 

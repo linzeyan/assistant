@@ -50,6 +50,9 @@ def write_private(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+ANTHROPIC_EFFORTS = ("low", "medium", "high", "xhigh", "max")  # weakest to strongest
+
+
 class Settings(BaseSettings):
     # protected_namespaces=(): we use plain field names like `models_dir`; silence
     # pydantic's `model_`-prefix guard which is irrelevant here.
@@ -96,6 +99,8 @@ class Settings(BaseSettings):
     # Ceiling for the window compaction plans against. Models offer 1M, but each loop iteration
     # resends the whole history, so a smaller window bounds what one call can cost.
     anthropic_context_cap: int = 200_000
+    # Separate from max_output_tokens: Claude's thinking and answer share this cap.
+    anthropic_max_output_tokens: int = 64_000
     models_dir: Path = XDG_DATA_DIR / "models"
     # Additional directories to scan for models, beyond the primary models_dir. Lets the
     # user point at pre-existing model collections without moving them.
@@ -264,6 +269,13 @@ class Settings(BaseSettings):
         """Where Telegram uploads are saved: inside the owner-only data dir rather than a temp
         dir, and listed as a tool read root so viewing an upload doesn't prompt."""
         return self.home_dir / "telegram-inbox"
+
+    @property
+    def active_max_output_tokens(self) -> int:
+        """The per-reply output cap of the backend that is running."""
+        if self.model_backend == "anthropic":
+            return self.anthropic_max_output_tokens
+        return self.max_output_tokens
 
     @property
     def omlx_base_url(self) -> str:

@@ -311,6 +311,7 @@ struct ConfigDTO: Decodable {
     let anthropicConfigured: Bool
     let anthropicApiKeyMasked: String?
     let anthropicEffort: String
+    let anthropicMaxOutputTokens: Int
     let anthropicInstalled: Bool
 
     enum CodingKeys: String, CodingKey {
@@ -337,6 +338,7 @@ struct ConfigDTO: Decodable {
         case anthropicConfigured = "anthropic_configured"
         case anthropicApiKeyMasked = "anthropic_api_key_masked"
         case anthropicEffort = "anthropic_effort"
+        case anthropicMaxOutputTokens = "anthropic_max_output_tokens"
         case anthropicInstalled = "anthropic_installed"
     }
 }

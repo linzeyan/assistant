@@ -17,7 +17,7 @@ import tomli_w
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from assistant.config import XDG_CONFIG_DIR, write_private
+from assistant.config import ANTHROPIC_EFFORTS, XDG_CONFIG_DIR, write_private
 from assistant.downloads import hub_env
 from assistant.gateway import lifecycle as gateway_lifecycle
 
@@ -28,7 +28,6 @@ _CONFIG_PATH = XDG_CONFIG_DIR / "config.toml"
 
 _PATH_KEYS = ("models_dir", "download_dir")
 _BACKEND_CHOICES = ("mlx", "omlx", "anthropic")
-_EFFORT_CHOICES = ("low", "medium", "high", "xhigh", "max")
 
 
 def _anthropic_installed() -> bool:
@@ -61,6 +60,7 @@ class ConfigPatch(BaseModel):
     anthropic_api_key: str | None = None
     anthropic_effort: str | None = None
     anthropic_context_cap: int | None = None
+    anthropic_max_output_tokens: int | None = None
 
 
 @router.get("/config")
@@ -85,6 +85,7 @@ async def get_config(request: Request):
         "anthropic_api_key_masked": gateway_lifecycle.mask_token(s.anthropic_api_key),
         "anthropic_effort": s.anthropic_effort,
         "anthropic_context_cap": s.anthropic_context_cap,
+        "anthropic_max_output_tokens": s.anthropic_max_output_tokens,
         "anthropic_installed": _anthropic_installed(),
         "config_path": str(_CONFIG_PATH),
         **gateway_lifecycle.status(request.app),  # telegram_* (token masked)
@@ -161,16 +162,22 @@ async def put_config(patch: ConfigPatch, request: Request):
                 status_code=400, detail="anthropic_api_key must not contain whitespace."
             )
         updates["anthropic_api_key"] = key
-    if "anthropic_effort" in updates and updates["anthropic_effort"] not in _EFFORT_CHOICES:
+    if "anthropic_effort" in updates and updates["anthropic_effort"] not in ANTHROPIC_EFFORTS:
         raise HTTPException(
             status_code=400,
-            detail="anthropic_effort must be one of " + ", ".join(_EFFORT_CHOICES),
+            detail="anthropic_effort must be one of " + ", ".join(ANTHROPIC_EFFORTS),
         )
     if "anthropic_context_cap" in updates and not (
         8192 <= updates["anthropic_context_cap"] <= 1_000_000
     ):
         raise HTTPException(
             status_code=400, detail="anthropic_context_cap must be 8192–1000000"
+        )
+    if "anthropic_max_output_tokens" in updates and not (
+        1024 <= updates["anthropic_max_output_tokens"] <= 128_000
+    ):
+        raise HTTPException(
+            status_code=400, detail="anthropic_max_output_tokens must be 1024–128000"
         )
 
     existing: dict = {}
@@ -236,12 +243,15 @@ def _apply_live(request: Request, updates: dict) -> bool:
         settings.extra_model_dirs = [Path(p) for p in updates["extra_model_dirs"]]
     if "hf_cache" in updates:
         settings.hf_cache = updates["hf_cache"]
-    if "max_output_tokens" in updates:
+    if updates.keys() & {"max_output_tokens", "anthropic_max_output_tokens"}:
         # Applies live: the next turn reads the loop's ceiling, so no restart needed.
-        settings.max_output_tokens = updates["max_output_tokens"]
+        if "max_output_tokens" in updates:
+            settings.max_output_tokens = updates["max_output_tokens"]
+        if "anthropic_max_output_tokens" in updates:
+            settings.anthropic_max_output_tokens = updates["anthropic_max_output_tokens"]
         agent = getattr(request.app.state, "agent", None)
         if agent is not None:
-            agent.set_max_output_tokens(updates["max_output_tokens"])
+            agent.set_max_output_tokens(settings.active_max_output_tokens)
     if "max_tool_iters" in updates:
         # Applies live: the next turn's loop reads the new budget, so no restart needed.
         settings.max_tool_iters = updates["max_tool_iters"]

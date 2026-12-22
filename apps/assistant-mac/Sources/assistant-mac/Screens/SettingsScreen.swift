@@ -16,6 +16,7 @@ struct SettingsScreen: View {
     @State private var backendPort: String = ""
     @State private var modelBackend: String = "mlx"
     @State private var maxOutputTokens: String = ""
+    @State private var runningClaude: Bool = false
     @State private var maxToolIters: String = ""
     @State private var turnTimeoutS: String = ""
     @State private var memCeilingGb: String = ""
@@ -234,7 +235,7 @@ struct SettingsScreen: View {
                 HStack(spacing: 10) {
                     Text("Max output tokens").foregroundStyle(.secondary)
                         .frame(width: labelWidth, alignment: .leading)
-                    TextField("", text: $maxOutputTokens, prompt: Text("4096"))
+                    TextField("", text: $maxOutputTokens, prompt: Text(runningClaude ? "64000" : "4096"))
                         .textFieldStyle(.roundedBorder).frame(width: 100)
                     Button("Save") { Task { await saveMaxOutputTokens() } }
                 }
@@ -243,6 +244,9 @@ struct SettingsScreen: View {
                 }
                 Text("The ceiling on tokens generated per reply (the model still stops early "
                     + "at its end-of-text). Raising it prevents long answers being cut off. "
+                    + (runningClaude
+                        ? "This is Claude's own limit, and its thinking counts toward it. "
+                        : "")
                     + "Applies to the next reply — no restart.")
                     .font(.caption2).foregroundStyle(.secondary)
 
@@ -756,7 +760,9 @@ struct SettingsScreen: View {
             backendHost = cfg.backendHost
             backendPort = String(cfg.backendPort)
             modelBackend = cfg.modelBackend
-            maxOutputTokens = String(cfg.maxOutputTokens)
+            runningClaude = cfg.modelBackend == "anthropic"
+            maxOutputTokens = String(
+                runningClaude ? cfg.anthropicMaxOutputTokens : cfg.maxOutputTokens)
             maxToolIters = String(cfg.maxToolIters)
             // nil/0 = off → blank field; whole seconds shown without a trailing ".0".
             if let t = cfg.turnTimeoutS, t > 0 {
@@ -831,15 +837,19 @@ struct SettingsScreen: View {
     }
 
     private func saveMaxOutputTokens() async {
+        let range = runningClaude ? 1024...128_000 : 64...131_072
         guard let n = Int(maxOutputTokens.trimmingCharacters(in: .whitespaces)),
-            (64...131072).contains(n)
+            range.contains(n)
         else {
-            agentNote = "Max output tokens must be a number 64–131072."
+            agentNote = "Max output tokens must be a number \(range.lowerBound)–\(range.upperBound)."
             return
         }
         do {
             // Applies live — the next reply uses the new ceiling, no backend restart.
-            try await controller.client.putConfig(maxOutputTokens: n)
+            try await controller.client.putConfig(
+                maxOutputTokens: runningClaude ? nil : n,
+                anthropicMaxOutputTokens: runningClaude ? n : nil
+            )
             agentNote = "Saved — replies may now run up to \(n) tokens."
         } catch {
             agentNote = "Save failed: \(error)"

@@ -19,6 +19,7 @@ from assistant.models.anthropic_service import (  # noqa: E402 — after the imp
     to_anthropic_messages,
     to_anthropic_tools,
 )
+from assistant.models.per_model_store import PerModelStore  # noqa: E402
 
 
 def test_parallel_tool_results_return_in_one_user_message():
@@ -150,10 +151,37 @@ def _message_events(blocks: list[dict], stop_reason: str) -> list[dict]:
     return events
 
 
+def _model(model_id: str, efforts: tuple[str, ...], *, adaptive: bool = True) -> dict:
+    levels = ("low", "medium", "high", "xhigh", "max")
+    return {
+        "type": "model", "id": model_id, "display_name": model_id,
+        "created_at": "2026-01-01T00:00:00Z", "max_input_tokens": 1_000_000, "max_tokens": 128_000,
+        "capabilities": {
+            "effort": {"supported": bool(efforts),
+                       **{e: {"supported": e in efforts} for e in levels}},
+            "thinking": {"supported": True, "types": {"adaptive": {"supported": adaptive},
+                                                       "enabled": {"supported": not adaptive}}},
+        },
+    }
+
+
+_MODELS = [
+    _model("claude-test", ("low", "medium", "high", "xhigh", "max")),
+    _model("claude-no-xhigh", ("low", "medium", "high", "max")),
+    _model("claude-budget-only", ("low", "medium", "high"), adaptive=False),
+]
+
+
 def _service(
-    events: list[dict], seen: list[dict] | None = None, betas: list[str] | None = None
+    events: list[dict], seen: list[dict] | None = None, betas: list[str] | None = None, **kw
 ) -> AnthropicModelService:
     def handler(request):
+        if request.method == "GET":
+            found = [m for m in _MODELS if request.url.path in ("/v1/models", f"/v1/models/{m['id']}")]
+            if request.url.path == "/v1/models":
+                return httpx2.Response(200, json={"data": found, "has_more": False,
+                                                  "first_id": None, "last_id": None})
+            return httpx2.Response(200, json=found[0]) if found else httpx2.Response(404, json={})
         if seen is not None:
             seen.append(json.loads(request.content))
         if betas is not None:
@@ -167,7 +195,7 @@ def _service(
         base_url="http://test",
         http_client=anthropic.DefaultAsyncHttpxClient(transport=httpx2.MockTransport(handler)),
     )
-    return AnthropicModelService(client, effort="high", context_cap=200_000)
+    return AnthropicModelService(client, **{"effort": "high", "context_cap": 200_000, **kw})
 
 
 async def _collect(service, **kw) -> list[dict]:
@@ -245,3 +273,60 @@ async def test_local_engine_params_never_reach_the_api():
     assert body["max_tokens"] == 500
     assert not {"temperature", "concurrent", "chat_template_kwargs"} & body.keys()
     assert body["cache_control"]["type"] == "ephemeral"
+
+
+async def _sent_effort(model: str, *, service_effort: str = "high", per_model=None, **params) -> str:
+    seen: list[dict] = []
+    service = _service(_message_events([{"type": "text", "text": "x"}], "end_turn"), seen,
+                       effort=service_effort, per_model=per_model)
+    async for _ in service.stream_chat([{"role": "user", "content": "hi"}], model, **params):
+        pass
+    return seen[0]["output_config"]["effort"]
+
+
+@pytest.mark.asyncio
+async def test_models_that_reject_adaptive_thinking_are_not_offered():
+    # Every request sends adaptive thinking, so picking one of these fails each turn with a 400.
+    ids = [m.id for m in await _service([]).list_models()]
+    assert ids == ["claude-test", "claude-no-xhigh"]
+
+
+@pytest.mark.asyncio
+async def test_effort_menu_gets_the_models_own_levels():
+    service = _service([])
+    assert await service.template_capabilities("claude-no-xhigh") == {
+        "thinking": False, "effort": ["low", "medium", "high", "max"]}
+
+
+@pytest.mark.asyncio
+async def test_effort_precedence_conversation_then_model_then_global(tmp_path):
+    store = PerModelStore(tmp_path / "s.json")
+    assert await _sent_effort("claude-test", per_model=store) == "high"
+    store.set("claude-test", {"chat_template_kwargs": {"reasoning_effort": "medium"}})
+    assert await _sent_effort("claude-test", per_model=store) == "medium"
+    assert await _sent_effort("claude-test", per_model=store,
+                              chat_template_overrides={"reasoning_effort": "low"}) == "low"
+
+
+@pytest.mark.asyncio
+async def test_unsupported_effort_steps_down_instead_of_failing_the_turn():
+    # The global effort applies to every model; switching to one without that level must work,
+    # and must not silently cost more than was asked for.
+    assert await _sent_effort("claude-no-xhigh", service_effort="xhigh") == "high"
+    assert await _sent_effort("claude-test", service_effort="xhigh") == "xhigh"
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_cannot_be_described_still_gets_its_request():
+    assert await _sent_effort("claude-unlisted", service_effort="max") == "max"
+
+
+@pytest.mark.asyncio
+async def test_saved_per_model_max_tokens_wins(tmp_path):
+    store = PerModelStore(tmp_path / "s.json")
+    store.set("claude-test", {"max_tokens": 2000})
+    seen: list[dict] = []
+    service = _service(_message_events([{"type": "text", "text": "x"}], "end_turn"), seen,
+                       per_model=store)
+    await _collect(service, max_tokens=64_000)
+    assert seen[0]["max_tokens"] == 2000

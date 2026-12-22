@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import tomllib
 
+import pytest
+
 import assistant.api.routes_config as routes_config
 from assistant.config import Settings
 from assistant.main import create_app
@@ -356,7 +358,36 @@ def test_claude_settings_validated(tmp_path, monkeypatch):
     with client:
         effort = client.put("/config", json={"anthropic_effort": "extreme"})
         cap = client.put("/config", json={"anthropic_context_cap": 100})
+        out = client.put("/config", json={"anthropic_max_output_tokens": 200_000})
         spaced = client.put("/config", json={"anthropic_api_key": "sk ant"})
     assert effort.status_code == 400
     assert cap.status_code == 400
+    assert out.status_code == 400
     assert spaced.status_code == 400
+
+
+def test_claude_keeps_its_own_output_limit(tmp_path, monkeypatch):
+    # Claude's thinking counts against the cap, so inheriting the local models' small one cuts
+    # turns off mid-thought. Editing the local limit must not lower Claude's either.
+    pytest.importorskip("anthropic")
+    monkeypatch.setattr(routes_config, "_CONFIG_PATH", tmp_path / "config.toml")
+    app = create_app(Settings(
+        models_dir=tmp_path / "models", model_backend="anthropic", anthropic_api_key="sk-ant-x",
+        max_output_tokens=8192, anthropic_max_output_tokens=64_000,
+    ))
+    with local_client(app) as client:
+        agent = client.app.state.agent
+        assert agent._max_output_tokens == 64_000
+        client.put("/config", json={"max_output_tokens": 4096})
+        assert agent._max_output_tokens == 64_000
+        resp = client.put("/config", json={"anthropic_max_output_tokens": 32_000})
+        assert agent._max_output_tokens == 32_000
+    assert resp.json()["restart_required"] is False
+
+
+def test_claude_output_limit_does_not_touch_a_local_backend(tmp_path, monkeypatch):
+    client, _ = _claude_client(tmp_path, monkeypatch)
+    with client:
+        before = client.app.state.agent._max_output_tokens
+        client.put("/config", json={"anthropic_max_output_tokens": 32_000})
+        assert client.app.state.agent._max_output_tokens == before

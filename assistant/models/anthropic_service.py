@@ -20,7 +20,11 @@ import logging
 from collections.abc import AsyncIterator
 
 import anthropic
+from anthropic.types import ModelInfo as ApiModel
 
+from assistant.config import ANTHROPIC_EFFORTS
+
+from .per_model_store import PerModelStore
 from .service import ModelService
 from .status import BackendState, BackendStatus
 from .types import ModelInfo
@@ -145,12 +149,40 @@ def _parse_arguments(raw) -> dict:
     return parsed if isinstance(parsed, dict) else {"__raw_arguments__": raw}
 
 
+def _accepts_adaptive_thinking(model: ApiModel) -> bool:
+    return model.capabilities is None or model.capabilities.thinking.types.adaptive.supported
+
+
+def _supported_efforts(model: ApiModel) -> list[str]:
+    if model.capabilities is None:
+        return []
+    levels = model.capabilities.effort
+    return [e for e in ANTHROPIC_EFFORTS if (s := getattr(levels, e)) and s.supported]
+
+
+def _closest_effort(wanted: str, supported: list[str]) -> str:
+    """``wanted``, or the strongest supported level below it."""
+    if not supported or wanted in supported:
+        return wanted
+    limit = ANTHROPIC_EFFORTS.index(wanted) if wanted in ANTHROPIC_EFFORTS else 0
+    below = [e for e in supported if ANTHROPIC_EFFORTS.index(e) < limit]
+    return below[-1] if below else supported[0]
+
+
 class AnthropicModelService(ModelService):
-    def __init__(self, client: anthropic.AsyncAnthropic, *, effort: str, context_cap: int):
+    def __init__(
+        self,
+        client: anthropic.AsyncAnthropic,
+        *,
+        effort: str,
+        context_cap: int,
+        per_model: PerModelStore | None = None,
+    ):
         self._client = client
         self._effort = effort
         self._context_cap = context_cap
-        self._windows: dict[str, int] = {}
+        self._per_model = per_model
+        self._models: dict[str, ApiModel] = {}
 
     async def start(self) -> BackendStatus:
         # No probe: the first real request reports a bad key just as clearly, and a network
@@ -174,13 +206,29 @@ class AnthropicModelService(ModelService):
     async def list_models(self) -> list[ModelInfo]:
         # Fail soft like the other backends: the GUI must still render without the network.
         try:
-            return [
-                ModelInfo(id=m.id, type="llm", loaded=True, source="anthropic")
-                async for m in self._client.models.list()
-            ]
+            found = [m async for m in self._client.models.list()]
         except anthropic.APIError as exc:
             log.warning("anthropic: listing models failed: %s", exc)
             return []
+        self._models.update({m.id: m for m in found})
+        return [
+            ModelInfo(id=m.id, type="llm", loaded=True, source="anthropic")
+            for m in found
+            if _accepts_adaptive_thinking(m)
+        ]
+
+    async def _describe(self, model: str) -> ApiModel | None:
+        if model not in self._models:
+            try:
+                self._models[model] = await self._client.models.retrieve(model)
+            except anthropic.APIError as exc:
+                log.warning("anthropic: describing %s failed: %s", model, exc)
+                return None
+        return self._models[model]
+
+    async def template_capabilities(self, model: str) -> dict:
+        info = await self._describe(model)
+        return {"thinking": False, "effort": _supported_efforts(info) if info else []}
 
     async def load(self, model_id: str) -> None:
         return None
@@ -189,33 +237,40 @@ class AnthropicModelService(ModelService):
         return None
 
     async def context_window(self, model: str) -> int | None:
-        if model not in self._windows:
-            try:
-                info = await self._client.models.retrieve(model)
-                window = info.max_input_tokens or self._context_cap
-            except anthropic.APIError:
-                return self._context_cap
-            # Capped: every loop iteration resends the whole history, so planning compaction
-            # against the full 1M window would let a single turn cost dollars per call.
-            self._windows[model] = min(window, self._context_cap)
-        return self._windows[model]
+        info = await self._describe(model)
+        # Capped: every loop iteration resends the whole history, so planning compaction
+        # against the full 1M window would let a single turn cost dollars per call.
+        return min((info and info.max_input_tokens) or self._context_cap, self._context_cap)
 
     def stream_chat(
         self, messages: list[dict], model: str, tools: list[dict] | None = None, **params
     ) -> AsyncIterator[dict]:
-        # Only max_tokens carries over. Sampling params are rejected by current models, and
-        # template kwargs / the batching flag are local-engine concepts.
-        return self._stream(messages, model, tools, params.get("max_tokens"))
+        # Only max_tokens and the reasoning effort carry over. Sampling params are rejected by
+        # current models, and the batching flag is a local-engine concept.
+        max_tokens = params.get("max_tokens")
+        effort = (params.get("chat_template_overrides") or {}).get("reasoning_effort")
+        if self._per_model is not None:
+            max_tokens = self._per_model.generation(model).get("max_tokens") or max_tokens
+            effort = effort or self._per_model.chat_template_kwargs(model).get("reasoning_effort")
+        return self._stream(messages, model, tools, max_tokens, effort or self._effort)
 
     async def _stream(
-        self, messages: list[dict], model: str, tools: list[dict] | None, max_tokens: int | None
+        self,
+        messages: list[dict],
+        model: str,
+        tools: list[dict] | None,
+        max_tokens: int | None,
+        effort: str,
     ) -> AsyncIterator[dict]:
+        info = await self._describe(model)
+        if info is not None:
+            effort = _closest_effort(effort, _supported_efforts(info))
         system, msgs = to_anthropic_messages(messages)
         kwargs: dict = {
             "model": model,
             "max_tokens": max_tokens or _DEFAULT_MAX_TOKENS,
             "messages": msgs,
-            "output_config": {"effort": self._effort},
+            "output_config": {"effort": effort},
             "cache_control": _CACHE,
             "thinking": _THINKING,
             "betas": [_FALLBACK_BETA, _BINDING_BETA],

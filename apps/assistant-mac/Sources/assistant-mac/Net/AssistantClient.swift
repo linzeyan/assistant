@@ -154,7 +154,8 @@ struct AssistantClient {
         hfHubDisableXet: Bool? = nil, hfHubDownloadTimeout: Int? = nil,
         hfDownloadMaxWorkers: Int? = nil,
         telegramToken: String? = nil, telegramAllowedUsers: [Int]? = nil,
-        anthropicApiKey: String? = nil, anthropicEffort: String? = nil
+        anthropicApiKey: String? = nil, anthropicEffort: String? = nil,
+        anthropicMaxOutputTokens: Int? = nil
     ) async throws {
         var body: [String: Any] = [:]
         if let modelsDir { body["models_dir"] = modelsDir }
@@ -175,6 +176,9 @@ struct AssistantClient {
         if let telegramAllowedUsers { body["telegram_allowed_users"] = telegramAllowedUsers }
         if let anthropicApiKey { body["anthropic_api_key"] = anthropicApiKey }
         if let anthropicEffort { body["anthropic_effort"] = anthropicEffort }
+        if let anthropicMaxOutputTokens {
+            body["anthropic_max_output_tokens"] = anthropicMaxOutputTokens
+        }
         try await sendJSONNoDecode("PUT", "/config", body: body)
     }
 

@@ -87,7 +87,7 @@ def _build_model_service(settings: Settings, per_model=None, fusion=None):
 
     Returns ``(service, cleanup)``; ``cleanup`` is an async callable that releases
     backend-specific resources (an HTTP client for omlx, loaded engines for mlx).
-    ``per_model`` (a PerModelStore) supplies per-model generation overrides to the mlx backend;
+    ``per_model`` (a PerModelStore) supplies per-model generation overrides to the mlx and anthropic backends;
     ``fusion`` (a FusionEngine) surfaces the virtual "fusion" panel+judge model.
     """
     if settings.model_backend == "omlx":
@@ -131,6 +131,7 @@ def _build_model_service(settings: Settings, per_model=None, fusion=None):
             anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, max_retries=8),
             effort=settings.anthropic_effort,
             context_cap=settings.anthropic_context_cap,
+            per_model=per_model,
         )
 
         async def cleanup() -> None:
@@ -374,7 +375,7 @@ async def lifespan(app: FastAPI):
         ctx,
         max_iters=settings.max_tool_iters,
         compaction=compaction,
-        max_output_tokens=settings.max_output_tokens,
+        max_output_tokens=settings.active_max_output_tokens,
         turn_timeout_s=settings.turn_timeout_s,
         approval_rules=approval_rules,
         approval_ask_once=settings.approval_ask_once,
@@ -391,7 +392,7 @@ async def lifespan(app: FastAPI):
         llm,
         registry,
         approval_rules=approval_rules,
-        max_output_tokens=settings.max_output_tokens,
+        max_output_tokens=settings.active_max_output_tokens,
         turn_timeout_s=settings.turn_timeout_s,
     )
 
