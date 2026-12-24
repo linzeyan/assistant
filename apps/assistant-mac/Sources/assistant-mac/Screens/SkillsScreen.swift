@@ -88,9 +88,7 @@ struct SkillsScreen: View {
                 .padding(8)
                 Divider()
                 ScrollView {
-                    Text(detail.body)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    LongText(text: detail.body)
                         .padding()
                 }
             } else {

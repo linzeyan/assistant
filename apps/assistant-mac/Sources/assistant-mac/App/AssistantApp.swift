@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct AssistantApp: App {
     @StateObject private var controller = BackendController()
-    @StateObject private var chat = ChatModel()
+    @State private var chat = ChatModel()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -17,7 +17,7 @@ struct AssistantApp: App {
         WindowGroup("Assistant") {
             RootView()
                 .environmentObject(controller)
-                .environmentObject(chat)
+                .environment(chat)
                 .frame(minWidth: 860, minHeight: 580)
                 .task { await controller.start() }
         }

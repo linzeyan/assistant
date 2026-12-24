@@ -23,7 +23,7 @@ struct PendingApproval: Identifiable {
 
 struct ChatScreen: View {
     @EnvironmentObject var controller: BackendController
-    @EnvironmentObject var chat: ChatModel
+    @Environment(ChatModel.self) private var chat
     @State private var showSessions = false
     /// Reasoning knobs the *selected* model's chat template understands. Refetched on every model
     /// switch, because the answer is per-checkpoint: Qwen3.8 takes low/medium/xhigh, gpt-oss takes
@@ -34,13 +34,13 @@ struct ChatScreen: View {
         VStack(spacing: 0) {
             header
             Divider()
-            transcript
+            Transcript()
             if let pending = chat.pendingApprovals.first {
                 Divider()
                 approvalBar(pending, waiting: chat.pendingApprovals.count - 1)
             }
             Divider()
-            composer
+            Composer()
         }
     }
 
@@ -233,7 +233,41 @@ struct ChatScreen: View {
         .task { await chat.loadSessions(client: controller.client) }
     }
 
-    private var transcript: some View {
+    private func approvalBar(_ pending: PendingApproval, waiting: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: "lock.shield")
+                Text("Approve **\(pending.name)**?")
+                // Subagents can ask in parallel; they are answered one at a time, in order.
+                if waiting > 0 {
+                    Text("\(waiting) more waiting").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Deny") { chat.respond(pending, false, client: controller.client) }
+                Button("Approve") { chat.respond(pending, true, client: controller.client) }
+                    .keyboardShortcut(.defaultAction)
+            }
+            if !pending.arguments.isEmpty {
+                ScrollView {
+                    LongText(text: pending.arguments, style: .smallCode)
+                }
+                .frame(maxHeight: 160)
+            }
+        }
+        .padding(8)
+        .background(Color.orange.opacity(0.15))
+    }
+
+    /// Compact token count for the header badge: "~1.2k ctx" past a thousand, else "~840 ctx".
+    static func formatContext(_ n: Int) -> String {
+        n >= 1000 ? String(format: "~%.1fk ctx", Double(n) / 1000) : "~\(n) ctx"
+    }
+}
+
+private struct Transcript: View {
+    @Environment(ChatModel.self) private var chat
+
+    var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
@@ -253,41 +287,16 @@ struct ChatScreen: View {
             }
         }
     }
+}
 
-    private func approvalBar(_ pending: PendingApproval, waiting: Int) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Image(systemName: "lock.shield")
-                Text("Approve **\(pending.name)**?")
-                // Subagents can ask in parallel; they are answered one at a time, in order.
-                if waiting > 0 {
-                    Text("\(waiting) more waiting").foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Deny") { chat.respond(pending, false, client: controller.client) }
-                Button("Approve") { chat.respond(pending, true, client: controller.client) }
-                    .keyboardShortcut(.defaultAction)
-            }
-            if !pending.arguments.isEmpty {
-                ScrollView {
-                    Text(pending.arguments)
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 160)
-            }
-        }
-        .padding(8)
-        .background(Color.orange.opacity(0.15))
-    }
+private struct Composer: View {
+    @EnvironmentObject var controller: BackendController
+    @Environment(ChatModel.self) private var chat
 
-    private var composer: some View {
+    var body: some View {
+        @Bindable var chat = chat
         HStack(alignment: .bottom) {
-            TextField("Message…", text: $chat.input, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .lineLimit(1...6)
-                .onSubmit(send)
+            MessageField(placeholder: "Message…", text: $chat.input, onSubmit: send)
                 .disabled(chat.streaming)
             if chat.streaming {
                 Button(action: { chat.stop() }) {
@@ -318,11 +327,6 @@ struct ChatScreen: View {
             await controller.refresh()
         }
     }
-
-    /// Compact token count for the header badge: "~1.2k ctx" past a thousand, else "~840 ctx".
-    static func formatContext(_ n: Int) -> String {
-        n >= 1000 ? String(format: "~%.1fk ctx", Double(n) / 1000) : "~\(n) ctx"
-    }
 }
 
 private struct MessageRow: View {
@@ -347,11 +351,18 @@ private struct MessageRow: View {
         } else if message.role == "assistant" {
             AssistantBubble(text: message.text, background: background, isStreaming: isStreaming)
         } else {
-            Text(message.text.isEmpty ? "…" : message.text)
-                .textSelection(.enabled)
+            words
                 .padding(10)
                 .background(background)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    @ViewBuilder private var words: some View {
+        if message.text.utf8.count > 4_000 {
+            LongText(text: message.text)
+        } else {
+            Text(message.text.isEmpty ? "…" : message.text).textSelection(.enabled)
         }
     }
 
@@ -416,9 +427,7 @@ private struct DiffBubble: View {
             } else {
                 DisclosureGroup(isExpanded: $expanded) {
                     ScrollView([.horizontal, .vertical]) {
-                        Text(diff)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
+                        LongText(text: diff, style: .smallCode, wraps: false)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, 4)
                     }
@@ -502,9 +511,7 @@ private struct AssistantBubble: View {
     var isStreaming: Bool = false
     @State private var copied = false
 
-    private var segments: [MessageSegment] { parseSegments(text) }
-
-    private var proseText: String {
+    private func proseText(_ segments: [MessageSegment]) -> String {
         segments
             .compactMap { if case .prose(let p) = $0 { return p } else { return nil } }
             .joined()
@@ -512,6 +519,8 @@ private struct AssistantBubble: View {
     }
 
     var body: some View {
+        let segments = parseSegments(text)
+        let proseText = proseText(segments)
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 switch segment {
@@ -572,10 +581,7 @@ private struct CollapsibleBlock: View {
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
-            Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                .font(.system(.caption, design: .monospaced))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            LongText(text: text.trimmingCharacters(in: .whitespacesAndNewlines), style: .smallCode)
                 .padding(.top, 4)
         } label: {
             Label(title, systemImage: systemImage)
@@ -613,17 +619,27 @@ private struct TypingIndicator: View {
 private struct MediaView: View {
     let kind: String
     let path: String
+    @State private var thumbnail: CGImage?
+    @State private var player: AVPlayer?
+
+    private nonisolated static let side: CGFloat = 360
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if kind == "image", let image = NSImage(contentsOfFile: path) {
-                Image(nsImage: image)
+            if kind == "image", let thumbnail {
+                Image(thumbnail, scale: 1, label: Text("Generated image"))
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: 360, maxHeight: 360)
+                    .frame(maxWidth: Self.side, maxHeight: Self.side)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
+            } else if kind == "image", let size = Self.pixelSize(path) {
+                Color.clear
+                    .aspectRatio(size, contentMode: .fit)
+                    .frame(maxWidth: Self.side, maxHeight: Self.side)
+                    .task { thumbnail = await Self.decode(path) }
             } else if kind == "video" {
-                VideoPlayer(player: AVPlayer(url: URL(fileURLWithPath: path)))
+                VideoPlayer(player: player)
+                    .onAppear { if player == nil { player = AVPlayer(url: URL(fileURLWithPath: path)) } }
                     .frame(width: 360, height: 220)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
             } else {
@@ -635,5 +651,24 @@ private struct MediaView: View {
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
         }
+    }
+
+    private static func pixelSize(_ path: String) -> CGSize? {
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
+            let height = properties[kCGImagePropertyPixelHeight] as? CGFloat
+        else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    /// The image at the size it is shown (2x), decoded off the main thread.
+    private nonisolated static func decode(_ path: String) async -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: side * 2,
+        ] as CFDictionary)
     }
 }

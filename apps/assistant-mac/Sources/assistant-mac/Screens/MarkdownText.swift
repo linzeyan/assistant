@@ -15,8 +15,7 @@ enum MarkdownBlock: Equatable {
     case table([String])
 }
 
-/// Split markdown text into blocks. Line-based and single-pass, so re-parsing on every
-/// streamed token stays cheap. An unterminated code fence (still streaming) renders as
+/// Split markdown text into blocks. Line-based and single-pass. An unterminated code fence (still streaming) renders as
 /// code rather than leaking backticks into the prose.
 func parseMarkdownBlocks(_ text: String) -> [MarkdownBlock] {
     var blocks: [MarkdownBlock] = []
@@ -40,13 +39,12 @@ func parseMarkdownBlocks(_ text: String) -> [MarkdownBlock] {
     for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
 
-        if var lines = codeLines {  // inside a fence: only the closing fence ends it
+        if codeLines != nil {  // inside a fence: only the closing fence ends it
             if trimmed.hasPrefix("```") {
-                blocks.append(.code(lines.joined(separator: "\n")))
+                blocks.append(.code(codeLines!.joined(separator: "\n")))
                 codeLines = nil
             } else {
-                lines.append(String(line))
-                codeLines = lines
+                codeLines!.append(String(line))
             }
             continue
         }
@@ -123,12 +121,17 @@ struct MarkdownText: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(parseMarkdownBlocks(text).enumerated()), id: \.offset) { _, block in
-                render(block)
+                MarkdownBlockView(block: block).equatable()
             }
         }
     }
+}
 
-    @ViewBuilder private func render(_ block: MarkdownBlock) -> some View {
+/// Its own view so that, while an answer streams in, only the block that changed is rebuilt.
+private struct MarkdownBlockView: View, Equatable {
+    let block: MarkdownBlock
+
+    var body: some View {
         switch block {
         case .paragraph(let s):
             Text(inline(s)).textSelection(.enabled)
@@ -141,9 +144,7 @@ struct MarkdownText: View {
                 .textSelection(.enabled)
         case .code(let code):
             ScrollView(.horizontal) {
-                Text(code)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
+                LongText(text: code, style: .code, wraps: false)
                     .padding(8)
             }
             .background(Color.secondary.opacity(0.12))

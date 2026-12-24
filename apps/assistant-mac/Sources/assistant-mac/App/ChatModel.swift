@@ -1,33 +1,44 @@
 import Foundation
+import Observation
 
 /// Chat state lives here (not in `ChatScreen`'s `@State`) so it survives navigating
 /// away to another tab and back — a `View`'s `@State` is torn down when the view leaves
 /// the hierarchy, which previously wiped the transcript. Hosted once at the app root.
+/// `@Observable`, so a view is redrawn only for the properties it reads: streamed text must not
+/// rebuild the model picker, nor a typed letter the transcript.
 @MainActor
-final class ChatModel: ObservableObject {
-    @Published var messages: [ChatMessage] = []
-    @Published var input: String = ""
-    @Published var streaming = false
+@Observable
+final class ChatModel {
+    var messages: [ChatMessage] = []
+    var input: String = ""
+    var streaming = false
     /// Approval requests in arrival order; the bar shows the first. More than one is normal
     /// while subagents run, and each child is blocked until its own request is answered.
-    @Published var pendingApprovals: [PendingApproval] = []
+    var pendingApprovals: [PendingApproval] = []
 
     /// This conversation's reasoning overrides (the Chat header menu), sent with every turn and
     /// beating the model's saved defaults. nil = use those defaults. Conversation-scoped rather
     /// than global: "think hard about this one" is a property of the task at hand, not of the
     /// model — so it resets whenever the transcript does, and isn't persisted with the session.
-    @Published var thinkingOverride: Bool?
-    @Published var effortOverride: String?
+    var thinkingOverride: Bool?
+    var effortOverride: String?
 
-    @Published private(set) var currentSessionId: String?
-    @Published var sessions: [SessionSummaryDTO] = []
+    private(set) var currentSessionId: String?
+    var sessions: [SessionSummaryDTO] = []
     /// Estimated context size (tokens) of the last completed turn, from the `done` event.
     /// Shown in the Chat header so the user can watch the window fill before compaction.
-    @Published private(set) var contextTokens: Int?
+    private(set) var contextTokens: Int?
     private var streamTask: Task<Void, Never>?
     /// Index of this turn's plan bubble, so repeated `plan` events update it in place rather
     /// than appending a new checklist each time. Reset at the start of every turn (SA.3).
     private var planBubbleIndex: Int?
+
+    /// Answer text that has arrived but isn't on screen yet, the bubble it goes into, and the
+    /// timer that puts it there: tokens come faster than a long answer can be laid out.
+    @ObservationIgnored private var heldText = ""
+    private var openBubble: Int?
+    private var showTask: Task<Void, Never>?
+    private static let showInterval: Duration = .milliseconds(50)
 
     func send(model: String, client: AssistantClient,
               onFinish: @escaping @MainActor () async -> Void = {}) {
@@ -56,6 +67,7 @@ final class ChatModel: ObservableObject {
     /// connection is torn down via the stream's `onTermination`.
     func stop() {
         guard streaming else { return }
+        showHeldText()
         streamTask?.cancel()
         streamTask = nil
         streaming = false
@@ -108,7 +120,7 @@ final class ChatModel: ObservableObject {
     }
 
     private func stream(text: String, model: String, client: AssistantClient) async {
-        var currentAssistant: Int? = nil
+        openBubble = nil
         planBubbleIndex = nil  // a fresh turn starts a fresh plan bubble
         do {
             for try await event in client.chat(
@@ -116,14 +128,60 @@ final class ChatModel: ObservableObject {
                 thinking: thinkingOverride, reasoningEffort: effortOverride
             ) {
                 try Task.checkCancellation()
-                reduce(event, currentAssistant: &currentAssistant)
+                if event.type == "assistant_delta" {
+                    hold(event.content ?? "")
+                } else {
+                    showHeldText()
+                    reduce(event, currentAssistant: &openBubble)
+                }
             }
+            showHeldText()
         } catch is CancellationError {
             // User pressed Stop — the transcript already shows the stop marker.
         } catch {
+            showHeldText()
             messages.append(ChatMessage(role: "tool", text: "⚠️ \(error)"))
         }
         pendingApprovals = []  // turn ended; drop any stale prompts
+    }
+
+    /// Adds streamed text to what is waiting, and shows it at the next tick. A tick that comes
+    /// late means the main thread was busy drawing the last one, so the next waits that much
+    /// longer: drawing never takes more than about half the thread, however long the answer.
+    private func hold(_ text: String) {
+        heldText += text
+        guard showTask == nil else { return }
+        showHeldText()
+        showTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let start = ContinuousClock.now
+                try? await Task.sleep(for: Self.showInterval)
+                let elapsed = ContinuousClock.now - start
+                if elapsed > Self.showInterval * 1.2 { try? await Task.sleep(for: elapsed) }
+                guard let self, !Task.isCancelled else { return }
+                guard !self.heldText.isEmpty else { self.showTask = nil; return }
+                self.showHeldText(keepTicking: true)
+            }
+        }
+    }
+
+    private func showHeldText(keepTicking: Bool = false) {
+        if !keepTicking {
+            showTask?.cancel()
+            showTask = nil
+        }
+        guard !heldText.isEmpty else { return }
+        append(heldText, to: &openBubble)
+        heldText = ""
+    }
+
+    private func append(_ text: String, to bubble: inout Int?) {
+        if let bubble {
+            messages[bubble].text += text
+        } else {
+            messages.append(ChatMessage(role: "assistant", text: text))
+            bubble = messages.count - 1
+        }
     }
 
     /// Apply one streamed SSE event to the transcript. Factored out of `stream(...)` so
@@ -134,13 +192,7 @@ final class ChatModel: ObservableObject {
         case "session":
             currentSessionId = event.sessionId
         case "assistant_delta":
-            if currentAssistant == nil {
-                messages.append(ChatMessage(role: "assistant", text: ""))
-                currentAssistant = messages.count - 1
-            }
-            if let chunk = event.content, let idx = currentAssistant {
-                messages[idx].text += chunk
-            }
+            append(event.content ?? "", to: &currentAssistant)
         case "tool_call":
             currentAssistant = nil
             if let name = event.name {
