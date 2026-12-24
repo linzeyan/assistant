@@ -3,14 +3,18 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 # Bump when the on-disk JSON shape changes incompatibly; load tolerates older files by
 # filling defaults rather than failing.
 SCHEMA_VERSION = 1
+
+_KEEP_LOADED = 32  # idle conversations kept in memory
 
 # A session id becomes a file name (sessions/<id>.json) and arrives from clients (POST /chat), so
 # a "/" or ".." would reach outside the directory. This charset covers every id we mint: uuid hex,
@@ -182,7 +186,13 @@ class SessionStore:
     """
 
     def __init__(self, sessions_dir: Path | str | None = None) -> None:
-        self._sessions: dict[str, Session] = {}
+        # Every session someone still holds, so two callers never get two copies of one
+        # conversation; the strong references below decide what stays loaded when nobody does.
+        self._sessions: WeakValueDictionary[str, Session] = WeakValueDictionary()
+        self._recent: dict[str, Session] = {}  # on disk, most recently used last
+        self._unsaved: dict[str, Session] = {}  # no up-to-date file to load it back from
+        self._lock = threading.Lock()
+        self._summaries: dict[str, tuple[tuple[int, int], dict]] = {}
         self._dir = Path(sessions_dir) if sessions_dir else None
         if self._dir is not None:
             try:
@@ -195,12 +205,12 @@ class SessionStore:
     def get(self, session_id: str) -> Session | None:
         """Return a session (loading from disk on a cache miss) without creating one."""
         check_session_id(session_id)  # get_or_create funnels through here too
-        if session_id in self._sessions:
-            return self._sessions[session_id]
-        loaded = self._load(session_id)
-        if loaded is not None:
-            self._sessions[loaded.id] = loaded
-        return loaded
+        session = self._sessions.get(session_id)
+        if session is None:
+            session = self._load(session_id)
+        if session is not None:
+            self._hold(session, saved=session_id not in self._unsaved)
+        return session
 
     def get_or_create(
         self, session_id: str | None = None, model: str | None = None
@@ -211,24 +221,19 @@ class SessionStore:
                 if model:
                     existing.model = model
                 existing.last_accessed_at = _now()
+                self._hold(existing, saved=False)  # the caller is about to change it
                 return existing
         sid = session_id or uuid.uuid4().hex
         session = Session(id=sid, model=model)
-        self._sessions[sid] = session
+        self._hold(session, saved=False)
         return session
 
     def list_sessions(self) -> list[dict]:
         """All session summaries, most-recently-used first. Merges the in-memory cache
         (freshest) with on-disk sessions not currently loaded."""
-        summaries: dict[str, dict] = {s.id: s.summary() for s in self._sessions.values()}
-        if self._dir is not None:
-            for path in self._dir.glob("*.json"):
-                sid = path.stem
-                if sid in summaries:
-                    continue
-                session = self._read_session(path)
-                if session is not None:
-                    summaries[sid] = session.summary()
+        summaries: dict[str, dict] = {s.id: s.summary() for s in self._loaded()}
+        for sid, summary in self._disk_summaries(skip=set(summaries)):
+            summaries[sid] = dict(summary)
         return sorted(
             summaries.values(), key=lambda d: d["last_accessed_at"], reverse=True
         )
@@ -255,12 +260,13 @@ class SessionStore:
             if snippet is not None:
                 results.append({**session.summary(), "snippet": snippet})
 
-        for s in list(self._sessions.values()):
+        for s in self._loaded():
             _scan(s)
-        if self._dir is not None:
-            for path in self._dir.glob("*.json"):
-                if path.stem in seen:
-                    continue
+        # q as checkpoint() spells it on disk: a file without it needs no parsing.
+        needle = json.dumps(q, ensure_ascii=False)[1:-1]
+        for sid, summary in self._disk_summaries(skip=set(seen)):
+            path = self._dir / f"{sid}.json"
+            if q in summary["title"].lower() or self._file_mentions(path, needle):
                 session = self._read_session(path)
                 if session is not None:
                     _scan(session)
@@ -272,7 +278,6 @@ class SessionStore:
     def create(self, model: str | None = None) -> Session:
         """A fresh, empty session, persisted immediately so it appears in the list."""
         session = Session(id=uuid.uuid4().hex, model=model)
-        self._sessions[session.id] = session
         self.checkpoint(session)
         return session
 
@@ -280,7 +285,7 @@ class SessionStore:
         """Persist a session after a turn. Atomic (tmp + ``os.replace``) so a crash
         mid-write never corrupts an existing session file."""
         session.last_accessed_at = _now()
-        self._sessions[session.id] = session
+        self._hold(session, saved=False)
         if self._dir is None:
             return
         path = self._path(session.id)
@@ -290,6 +295,7 @@ class SessionStore:
                 json.dumps(session.to_dict(), ensure_ascii=False), encoding="utf-8"
             )
             os.replace(tmp, path)
+            self._hold(session, saved=True)
         except OSError:
             # Persistence is best-effort: a write failure must not break the live turn.
             tmp.unlink(missing_ok=True)
@@ -297,6 +303,8 @@ class SessionStore:
     def delete_session(self, session_id: str) -> bool:
         check_session_id(session_id)
         existed = self._sessions.pop(session_id, None) is not None
+        self._recent.pop(session_id, None)
+        self._unsaved.pop(session_id, None)
         if self._dir is not None:
             path = self._path(session_id)
             if path.exists():
@@ -309,7 +317,7 @@ class SessionStore:
         conversations existed (Settings → "clear all conversations"), counting an uncheckpointed
         in-memory session even though it has no file yet. Best-effort per file so one undeletable
         entry doesn't abort the sweep."""
-        ids = set(self._sessions)
+        ids = {s.id for s in self._loaded()}
         if self._dir is not None:
             for path in self._dir.glob("*.json"):
                 ids.add(path.stem)
@@ -318,9 +326,62 @@ class SessionStore:
                 except OSError:
                     pass  # locked / vanished — skip, don't abort the clear
         self._sessions.clear()
+        self._recent.clear()
+        self._unsaved.clear()
         return len(ids)
 
     # --- internals ---
+
+    def _hold(self, session: Session, saved: bool) -> None:
+        with self._lock:  # checkpoint() runs in worker threads
+            self._sessions[session.id] = session
+            self._recent.pop(session.id, None)
+            if not saved:
+                self._unsaved[session.id] = session
+                return
+            self._unsaved.pop(session.id, None)
+            self._recent[session.id] = session
+            if len(self._recent) > _KEEP_LOADED:
+                del self._recent[next(iter(self._recent))]
+
+    def _loaded(self) -> list[Session]:
+        return [s for ref in self._sessions.valuerefs() if (s := ref()) is not None]
+
+    def _disk_summaries(self, skip: set[str]) -> list[tuple[str, dict]]:
+        """``(id, summary)`` of every readable session file not in ``skip``. A file is parsed
+        again only when its size or mtime changed since the last call."""
+        if self._dir is None:
+            return []
+        found: dict[str, tuple[tuple[int, int], dict]] = {}
+        for path in self._dir.glob("*.json"):
+            sid = path.stem
+            if sid in skip:
+                continue
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            stamp = (st.st_mtime_ns, st.st_size)
+            known = self._summaries.get(sid)
+            if known is None or known[0] != stamp:
+                session = self._read_session(path)
+                if session is None:
+                    continue
+                known = (stamp, session.summary())
+            found[sid] = known
+        self._summaries = found
+        return [(sid, summary) for sid, (_, summary) in found.items()]
+
+    @staticmethod
+    def _file_mentions(path: Path, needle: str) -> bool:
+        try:
+            raw = path.read_bytes()
+            # bytes.lower() folds A-Z only, and is far cheaper than decoding the whole file.
+            if all(c.isascii() or c.lower() == c.upper() for c in needle):
+                return needle.encode() in raw.lower()
+            return needle in raw.decode().lower()
+        except (OSError, ValueError):
+            return False
 
     def _path(self, session_id: str) -> Path:
         # The one place an id becomes a file name — validated here so no write path can skip it.

@@ -33,6 +33,8 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from .mlx_engine import (
+    _CACHE_SLOTS,
+    _CACHE_TOKEN_BUDGET,
     PromptCacheStore,
     _active_memory_bytes,
     _peak_memory_bytes,
@@ -123,7 +125,9 @@ class BatchLane:
         self._max = max(1, max_concurrent)
         self._factory = generator_factory or _default_generator_factory
         self._sampler = sampler_factory or _sampler_for
-        self._store = PromptCacheStore(trimmer=trimmer)
+        self._store = PromptCacheStore(
+            max_entries=_CACHE_SLOTS, max_tokens=_CACHE_TOKEN_BUDGET, trimmer=trimmer
+        )
         self._pending: deque[BatchRequest] = deque()
         self._running = False
         self._lock = threading.Lock()

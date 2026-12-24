@@ -17,7 +17,7 @@ from assistant.tools.plan_tool import normalize_steps
 from assistant.tools.registry import ToolRegistry
 
 from .compaction import CompactionManager
-from .diff import build_turn_changes
+from .diff import Snapshot, build_turn_changes, read_snapshot
 from .git_changes import dirty_paths, head_bytes, repo_root
 from .hooks import HookRegistry
 from .llm_client import AsyncLLM
@@ -89,7 +89,7 @@ def _is_degenerate(text: str) -> bool:
 # merely looks path-like but isn't there is dropped and false positives never reach the model.
 _KNOWN_BARE = "Makefile|Dockerfile|README|LICENSE|CHANGELOG|Rakefile|Gemfile|Justfile|Procfile"
 _PATH_LIKE = re.compile(
-    rf"[\w.~-]+/[\w./~-]*|/[\w./~-]+|(?<![\w./-])[\w-]+\.[A-Za-z][\w]*"
+    rf"(?<![\w.~-])[\w.~-]+/[\w./~-]*|/[\w./~-]+|(?<![\w./-])[\w-]+\.[A-Za-z][\w]*"
     rf"|(?<![\w./-])(?:{_KNOWN_BARE})(?![\w.])",
     re.ASCII,
 )
@@ -103,7 +103,7 @@ def _referenced_paths(text: str, cwd: Path, *, limit: int = 5) -> list[str]:
     gate, so extraction can be liberal without risking bogus nudges."""
     out: list[str] = []
     seen: set[str] = set()
-    for tok in _PATH_LIKE.findall(text or ""):
+    for tok in dict.fromkeys(_PATH_LIKE.findall(text or "")):
         tok = tok.strip("'\"`").rstrip(".,;:")  # trim quotes + trailing sentence punctuation
         if not tok:
             continue
@@ -253,7 +253,7 @@ class AgentLoop:
         # Turn-scoped file snapshots (abs path -> bytes before its first edit this turn) so we
         # can return a diff of what the agent changed (Spring 2 P2/P3). Local, not instance
         # state, so concurrent turns don't clobber each other.
-        turn_snapshots: dict[str, bytes | None] = {}
+        turn_snapshots: dict[str, Snapshot] = {}
         # git baseline captured on the first bash call, so the turn diff can also show files
         # shell touched (not just write/edit targets). Empty until then; see _git_changes.py.
         shell_state: dict = {}
@@ -389,8 +389,9 @@ class AgentLoop:
                     # Return what the agent changed on disk so a gateway can show a diff —
                     # code results are first-class, not just the text reply. Fold in any
                     # shell-touched files (via git) before building the diff.
-                    self._merge_shell_changes(shell_state, turn_snapshots)
-                    diff_event = self._turn_diff_event(turn_snapshots, ctx)
+                    diff_event = await asyncio.to_thread(
+                        self._changes_this_turn, shell_state, turn_snapshots, ctx
+                    )
                     if diff_event is not None:
                         yield diff_event
                     # Surface a context-usage readout (estimate): context_tokens is the whole
@@ -513,7 +514,7 @@ class AgentLoop:
                     # instead of going silent for minutes. Non-reporting tools just resolve.
                     if run_it:
                         self._snapshot_before_edit(tc, turn_snapshots, ctx)
-                        self._snapshot_before_shell(tc, shell_state, ctx)
+                        await asyncio.to_thread(self._snapshot_before_shell, tc, shell_state, ctx)
                         async for sub in self._run_tool_with_progress(tool, tc, ctx):
                             if sub["type"] == "event":
                                 # Raised inside the tool (a subagent child's approval request)
@@ -764,12 +765,16 @@ class AgentLoop:
             queue.put_nowait, {"type": "event", "event": ev}
         )
         task = asyncio.ensure_future(self._run_tool(tool, tc, ctx))
+        task.add_done_callback(lambda _task: queue.put_nowait(None))
         t0 = loop.time()
         last_emit = t0
         try:
-            while not task.done():
+            while True:
                 try:
-                    yield await asyncio.wait_for(queue.get(), timeout=0.25)
+                    tick = await asyncio.wait_for(queue.get(), timeout=0.25)
+                    if tick is None:
+                        break
+                    yield tick
                     last_emit = loop.time()
                 except asyncio.TimeoutError:
                     # Heartbeat: a long, silent tool (bash, web fetch) must not look frozen.
@@ -811,7 +816,7 @@ class AgentLoop:
     _HEARTBEAT_SECS = 5.0
 
     def _snapshot_before_edit(
-        self, tc: dict, snapshots: dict[str, bytes | None], ctx: ToolContext
+        self, tc: dict, snapshots: dict[str, Snapshot], ctx: ToolContext
     ) -> None:
         """Record a write/edit target's bytes before its first touch this turn (None when the
         file is new), so the turn diff can show before→after. Only the earliest snap wins."""
@@ -826,10 +831,7 @@ class AgentLoop:
         key = str(path)
         if key in snapshots:
             return
-        try:
-            snapshots[key] = path.read_bytes()
-        except OSError:
-            snapshots[key] = None  # new file — didn't exist before this turn
+        snapshots[key] = read_snapshot(path)  # None: new file, didn't exist before this turn
 
     def _snapshot_before_shell(
         self, tc: dict, state: dict, ctx: ToolContext
@@ -844,16 +846,15 @@ class AgentLoop:
         state["root"] = root
         if root is None:
             return  # not a git repo — shell changes simply aren't captured
-        pre = dirty_paths(root)
-        pre_bytes: dict[str, bytes | None] = {}
-        for rel in pre:
-            try:
-                pre_bytes[rel] = (root / rel).read_bytes()
-            except OSError:
-                pre_bytes[rel] = None
-        state["pre_bytes"] = pre_bytes
+        state["pre_bytes"] = {rel: read_snapshot(root / rel) for rel in dirty_paths(root)}
 
-    def _merge_shell_changes(self, state: dict, snapshots: dict[str, bytes | None]) -> None:
+    def _changes_this_turn(
+        self, shell_state: dict, snapshots: dict[str, Snapshot], ctx: ToolContext
+    ) -> dict | None:
+        self._merge_shell_changes(shell_state, snapshots)
+        return self._turn_diff_event(snapshots, ctx)
+
+    def _merge_shell_changes(self, state: dict, snapshots: dict[str, Snapshot]) -> None:
         """Fold shell-touched files into the snapshots so they flow through the diff builder.
         'before' = pre-shell bytes for files already dirty, else committed (HEAD) bytes for
         files clean before shell, else None for new untracked files. Files unchanged net of
@@ -871,20 +872,17 @@ class AgentLoop:
             )
 
     def _turn_diff_event(
-        self, snapshots: dict[str, bytes | None], ctx: ToolContext
+        self, snapshots: dict[str, Snapshot], ctx: ToolContext
     ) -> dict | None:
         """Read each snapshotted file's current bytes and build a turn_diff event, or None if
         nothing net-changed (e.g. an edit that wrote identical content, or a binary-only touch
         that produced no diff lines)."""
         if not snapshots:
             return None
-        pairs: dict[str, tuple[bytes | None, bytes | None]] = {}
+        pairs: dict[str, tuple[Snapshot, Snapshot]] = {}
         for key, before in snapshots.items():
             path = Path(key)
-            try:
-                after = path.read_bytes()
-            except OSError:
-                after = None
+            after = read_snapshot(path)
             try:
                 display = str(path.relative_to(ctx.cwd))
             except ValueError:

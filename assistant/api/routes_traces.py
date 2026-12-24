@@ -8,6 +8,8 @@ effect of running. The only mutation is the maintenance wipe (DELETE /traces).
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException, Request
 
 router = APIRouter(tags=["traces"])
@@ -24,7 +26,8 @@ def _store(request: Request):
 async def list_turns(session_id: str, request: Request):
     """Turn summaries for a session, newest first — scan the ``outcome`` column for
     ``parse_miss`` / ``tool_error`` to find the failures fast."""
-    return {"turns": _store(request).list_for_session(session_id)}
+    turns = await asyncio.to_thread(_store(request).list_for_session, session_id)
+    return {"turns": turns}
 
 
 @router.get("/turns/{turn_id}")

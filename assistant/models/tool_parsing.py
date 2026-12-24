@@ -28,23 +28,23 @@ import re
 import uuid
 from dataclasses import dataclass
 
-_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
 _PYTHON_TAG = "<|python_tag|>"
 _MISTRAL_TAG = "[TOOL_CALLS]"
 _HERMES_OPEN = "<tool_call>"
+_HERMES_CLOSE = "</tool_call>"
 
 # Qwen3.x nested-XML tool calls (no JSON), e.g. emitted by some mlx-vlm templates:
 #   <function=web_search><parameter=query>…</parameter></function>
-_FUNCTION_RE = re.compile(r"<function=([^>\s]+)\s*>(.*?)</function>", re.DOTALL)
-_PARAM_RE = re.compile(r"<parameter=([^>\s]+)\s*>(.*?)</parameter>", re.DOTALL)
+_FUNCTION_TAG = ("<function=", "</function>")
+_PARAM_TAG = ("<parameter=", "</parameter>")
+_TAG_NAME_RE = re.compile(r"([^>\s]*)\s*(>?)")
 
 # Plain-<function> hybrid (VibeThinker-3B, N96): an XML-ish wrapper around a Hermes-style
 # JSON body — ``<function>\n{"name": …, "arguments": {…}}\n</function>``. Falls in the crack
-# between the Hermes branch (needs a <tool_call> wrapper), _FUNCTION_RE (needs ``=NAME`` in
+# between the Hermes branch (needs a <tool_call> wrapper), _FUNCTION_TAG (needs ``=NAME`` in
 # the tag), and the bare-JSON fallback (the text starts with '<'). Verified against live
 # captures: 20/20 sweep runs emitted exactly this shape.
 _PLAIN_FUNCTION_OPEN = "<function>"
-_PLAIN_FUNCTION_RE = re.compile(r"<function>\s*(.*?)\s*</function>", re.DOTALL)
 
 # Harmony (OpenAI gpt-oss): a tool call rides the "commentary" channel as
 #   ...to=functions.NAME <|constrain|>json<|message|>{...json args...}<|call|>
@@ -54,9 +54,9 @@ _PLAIN_FUNCTION_RE = re.compile(r"<function>\s*(.*?)\s*</function>", re.DOTALL)
 # confirmed against a live capture before this is trusted (see _HARMONY note in parse_tool_calls).
 # The terminator is ``<|call|>`` OR end-of-text: once <|call|> is registered as a stop
 # token (N83) the decoded text ends right BEFORE it, so the payload arrives unterminated.
-_HARMONY_CALL_RE = re.compile(
-    r"to=functions\.([\w.-]+).*?<\|message\|>\s*(\{.*?\})\s*(?:<\|call\|>|$)", re.DOTALL
-)
+_HARMONY_NAME_RE = re.compile(r"to=functions\.([\w.-]+)")
+_HARMONY_BODY_RE = re.compile(r"<\|message\|>\s*(?=\{)")
+_HARMONY_BODY_END_RE = re.compile(r"\}(?=\s*(?:<\|call\|>|$))")
 
 # Harmony's raw output interleaves channel segments; besides call parsing (below),
 # consumers need the TEXT split too: analysis segments are reasoning, final segments
@@ -95,6 +95,7 @@ def harmony_fields(text: str) -> tuple[str, str]:
 _GEMMA_OPEN = "<|tool_call>"
 _GEMMA_ESCAPE = '<|"|>'
 _GEMMA_CALL_RE = re.compile(r"call:([\w.-]+)\s*\{")
+_GEMMA_TOKEN_RE = re.compile(r'<\|"\|>|[{}\[\],]')
 
 # Markers a streaming consumer watches for to stop emitting text and start
 # buffering a tool call. Bare JSON has no marker (handled by a leading-brace check).
@@ -121,22 +122,89 @@ class ParsedToolCall:
     arguments: dict
 
 
+def _blocks(text: str, opener: str, closer: str) -> list[str]:
+    """Stripped contents of each ``opener…closer`` pair. Linear, unlike a lazy regex, which
+    rescans to the end of the text from every opener that never closes."""
+    out: list[str] = []
+    pos = 0
+    while (start := text.find(opener, pos)) != -1:
+        start += len(opener)
+        end = text.find(closer, start)
+        if end == -1:
+            break
+        out.append(text[start:end].strip())
+        pos = end + len(closer)
+    return out
+
+
+def _named_blocks(text: str, tag: tuple[str, str]) -> list[tuple[str, str]]:
+    """``(NAME, body)`` for each ``<tag=NAME>body</tag>``, in linear time."""
+    opener, closer = tag
+    out: list[tuple[str, str]] = []
+    pos = 0
+    while (start := text.find(opener, pos)) != -1:
+        head = _TAG_NAME_RE.match(text, start + len(opener))
+        if not (head[1] and head[2]):
+            pos = head.end(1)
+            continue
+        end = text.find(closer, head.end())
+        if end == -1:
+            break
+        out.append((head[1], text[head.end() : end]))
+        pos = end + len(closer)
+    return out
+
+
+def _harmony_calls(text: str) -> list[tuple[str, str]]:
+    """``(NAME, payload)`` for each harmony call, in linear time."""
+    out: list[tuple[str, str]] = []
+    pos = 0
+    while name := _HARMONY_NAME_RE.search(text, pos):
+        body = _HARMONY_BODY_RE.search(text, name.end())
+        end = body and _HARMONY_BODY_END_RE.search(text, body.end())
+        if not end:
+            break
+        out.append((name[1], text[body.end() : end.end()]))
+        pos = end.end()
+    return out
+
+
+_BRACKET_RE = re.compile(r'\{(?=\s*["}])|\[')
+_JSON_TOKEN_RE = re.compile(r'"(?:[^"\\]+|\\.)*+"?|[{}\[\]]', re.DOTALL)
+
+
+def _open_brackets(s: str, start: int, end: int) -> list[int]:
+    """Positions of the brackets opened in ``s[start:end]`` and still open at ``end``."""
+    stack: list[int] = []
+    for m in _JSON_TOKEN_RE.finditer(s, start, end):
+        if m[0] in "{[":
+            stack.append(m.start())
+        elif m[0] in "}]" and stack:
+            stack.pop()
+    return stack
+
+
 def _iter_json_values(s: str) -> list:
     """Pull every top-level JSON object/array out of ``s``, ignoring surrounding
     prose. Tolerant of multiple values and junk between them."""
     decoder = json.JSONDecoder()
     out: list = []
-    i, n = 0, len(s)
-    while i < n:
-        while i < n and s[i] not in "{[":
-            i += 1
-        if i >= n:
-            break
-        try:
-            obj, end = decoder.raw_decode(s, i)
-        except json.JSONDecodeError:
+    # An opener still open where a decode failed fails there too: skipping those keeps a
+    # truncated, deeply nested value from being re-decoded once per level.
+    i, hopeless = 0, set()
+    while bracket := _BRACKET_RE.search(s, i):
+        i = bracket.start()
+        if i in hopeless:
             i += 1
             continue
+        try:
+            obj, end = decoder.raw_decode(s, i)
+        except json.JSONDecodeError as exc:
+            hopeless.update(_open_brackets(s, i, exc.pos))
+            i += 1
+            continue
+        except RecursionError:
+            break
         out.append(obj)
         i = end
     return out
@@ -197,20 +265,17 @@ def _parse_xml_functions(text: str) -> list[ParsedToolCall]:
     to the user as raw text and the tool is never called.
     """
     calls: list[ParsedToolCall] = []
-    for fn in _FUNCTION_RE.finditer(text):
-        name = fn.group(1).strip()
-        if not name:
-            continue
+    for name, body in _named_blocks(text, _FUNCTION_TAG):
         args: dict = {}
-        for param in _PARAM_RE.finditer(fn.group(2)):
-            raw = param.group(2).strip()
+        for key, raw in _named_blocks(body, _PARAM_TAG):
+            raw = raw.strip()
             try:
                 # Recover real types (numbers, bools, objects) when the value is JSON;
                 # otherwise keep the plain string (the common case, e.g. a search query).
                 value = json.loads(raw)
             except (json.JSONDecodeError, ValueError):
                 value = raw
-            args[param.group(1).strip()] = value
+            args[key] = value
         calls.append(ParsedToolCall(id="", name=name, arguments=args))
     return _assign_ids(calls)
 
@@ -220,21 +285,20 @@ def _gemma_matching_brace(text: str, start: int) -> int:
     string spans (they may contain braces). Returns ``len(text)`` when unbalanced — a truncated
     generation — so the caller still parses what's there."""
     depth, i = 0, start
-    while i < len(text):
-        if text.startswith(_GEMMA_ESCAPE, i):
-            end = text.find(_GEMMA_ESCAPE, i + len(_GEMMA_ESCAPE))
+    while m := _GEMMA_TOKEN_RE.search(text, i):
+        i = m.end()
+        ch = m[0]
+        if ch == _GEMMA_ESCAPE:
+            end = text.find(_GEMMA_ESCAPE, i)
             if end == -1:
                 return len(text)
             i = end + len(_GEMMA_ESCAPE)
-            continue
-        ch = text[i]
-        if ch in "{[":
+        elif ch in "{[":
             depth += 1
         elif ch in "}]":
             depth -= 1
             if depth == 0:
-                return i
-        i += 1
+                return m.start()
     return len(text)
 
 
@@ -242,20 +306,19 @@ def _gemma_split_top(text: str) -> list[str]:
     """Split on top-level commas only — not inside nested braces or escaped strings."""
     parts: list[str] = []
     depth, cur, i = 0, 0, 0
-    while i < len(text):
-        if text.startswith(_GEMMA_ESCAPE, i):
-            end = text.find(_GEMMA_ESCAPE, i + len(_GEMMA_ESCAPE))
+    while m := _GEMMA_TOKEN_RE.search(text, i):
+        i = m.end()
+        ch = m[0]
+        if ch == _GEMMA_ESCAPE:
+            end = text.find(_GEMMA_ESCAPE, i)
             i = len(text) if end == -1 else end + len(_GEMMA_ESCAPE)
-            continue
-        ch = text[i]
-        if ch in "{[":
+        elif ch in "{[":
             depth += 1
         elif ch in "}]":
             depth -= 1
-        elif ch == "," and depth == 0:
-            parts.append(text[cur:i])
-            cur = i + 1
-        i += 1
+        elif depth == 0:
+            parts.append(text[cur : m.start()])
+            cur = i
     if text[cur:].strip():
         parts.append(text[cur:])
     return parts
@@ -313,7 +376,7 @@ def parse_tool_calls(
     only when its ``name`` matches a known tool. Explicit marker formats are trusted
     regardless (an unknown name is surfaced cleanly by the agent loop's dispatch).
     """
-    blocks = _TOOL_CALL_RE.findall(text)
+    blocks = _blocks(text, _HERMES_OPEN, _HERMES_CLOSE)
     if blocks:
         values: list = []
         for block in blocks:
@@ -349,14 +412,13 @@ def parse_tool_calls(
 
     # Nested-XML function form with NO wrapping <tool_call> block. Qwen3-Coder emits
     # ``<function=bash><parameter=command>ls -la</parameter></function>`` directly — sometimes with
-    # only a stray closing ``</tool_call>`` and no opener — so _TOOL_CALL_RE never matches and the
+    # only a stray closing ``</tool_call>`` and no opener — so no wrapped block is found and the
     # block at the top is skipped, leaking the call back as text (a real parse_miss caught by the
     # A1 reliability harness). The ``<function=NAME>`` tag is as distinctive as the other markers,
     # so it's safe to trust here without the wrapper.
-    if _FUNCTION_RE.search(text):
-        calls = _parse_xml_functions(text)
-        if calls:
-            return calls
+    calls = _parse_xml_functions(text)
+    if calls:
+        return calls
 
     # Plain ``<function>`` wrapper with a JSON body (VibeThinker-3B, N96) — XML-ish shell,
     # Hermes filling; distinctive enough to trust without known_names (_coerce_call still
@@ -369,7 +431,7 @@ def parse_tool_calls(
     if _PLAIN_FUNCTION_OPEN in text:
         visible = strip_think_blocks(text)
         if _PLAIN_FUNCTION_OPEN in visible:
-            blocks = _PLAIN_FUNCTION_RE.findall(visible)
+            blocks = _blocks(visible, _PLAIN_FUNCTION_OPEN, _FUNCTION_TAG[1])
             source = "\n".join(blocks) if blocks else visible.split(_PLAIN_FUNCTION_OPEN, 1)[1]
             calls = _coerce_all(_iter_json_values(source), restrict=None)
             if calls:
@@ -381,10 +443,7 @@ def parse_tool_calls(
     if "to=functions." in text and "<|message|>" in text:
         harmony = [
             _coerce_call({"name": name, "arguments": args})
-            for name, args in (
-                (m.group(1), _first_json(m.group(2)))
-                for m in _HARMONY_CALL_RE.finditer(text)
-            )
+            for name, args in ((n, _first_json(body)) for n, body in _harmony_calls(text))
         ]
         harmony = [c for c in harmony if c is not None]
         if harmony:

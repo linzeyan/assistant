@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 router = APIRouter(tags=["memory"])
@@ -18,7 +19,7 @@ class MemoryUpdate(BaseModel):
 
 @router.get("/memory")
 async def list_memory(request: Request):
-    return {"memories": await request.app.state.memory.all()}
+    return JSONResponse({"memories": await request.app.state.memory.all()})
 
 
 @router.get("/memory/search")

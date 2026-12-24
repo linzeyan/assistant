@@ -148,13 +148,14 @@ class TurnTrace:
 
 
 class TraceStore:
-    """Durable per-turn trace registry: in-memory cache + file-per-turn JSON, mirroring
-    ``SessionStore``. Without a dir it's memory-only (tests, or ``trace_enabled=false``).
+    """Durable per-turn trace registry: one JSON file per turn, plus the summaries the list
+    needs. Without a dir it's memory-only (tests, or ``trace_enabled=false``).
     Best-effort — a trace write must never break a live turn. Capped to the most recent
     ``max_turns`` to bound disk/memory growth (P0 has no separate GC; this ring is enough)."""
 
     def __init__(self, trace_dir: Path | str | None = None, max_turns: int = 1000) -> None:
-        self._cache: dict[str, TurnTrace] = {}
+        self._cache: dict[str, TurnTrace] = {}  # only turns that are not on disk
+        self._summaries: dict[str, dict] = {}
         self._max_turns = max_turns
         self._dir = Path(trace_dir) if trace_dir else None
         if self._dir is not None:
@@ -164,9 +165,8 @@ class TraceStore:
                 self._dir = None  # degrade to memory-only rather than crash startup
 
     def record(self, trace: TurnTrace) -> None:
-        self._cache[trace.turn_id] = trace
-        self._trim_cache()
         if self._dir is None:
+            self._keep_in_memory(trace)
             return
         path = self._dir / f"{trace.turn_id}.json"
         tmp = path.with_name(f"{trace.turn_id}.json.tmp")
@@ -178,7 +178,9 @@ class TraceStore:
         except OSError:
             # Tracing is best-effort: a write failure must not break the live turn.
             tmp.unlink(missing_ok=True)
+            self._keep_in_memory(trace)
             return
+        self._summaries[trace.turn_id] = trace.summary()
         self._prune_disk()
 
     def get(self, turn_id: str) -> dict | None:
@@ -194,6 +196,7 @@ class TraceStore:
         wipe; stray ``.json.tmp`` from a dead write is swept too."""
         dropped = set(self._cache)
         self._cache.clear()
+        self._summaries.clear()
         if self._dir is not None:
             for path in self._dir.glob("*.json"):
                 with contextlib.suppress(OSError):
@@ -204,26 +207,24 @@ class TraceStore:
         return len(dropped)
 
     def list_for_session(self, session_id: str) -> list[dict]:
-        """Turn summaries for one session, newest first. Merges the in-memory cache with
-        on-disk traces not currently cached."""
-        summaries: dict[str, dict] = {
-            t.turn_id: t.summary()
-            for t in self._cache.values()
-            if t.session_id == session_id
-        }
+        """Turn summaries for one session, newest first."""
+        found = [t.summary() for t in list(self._cache.values())]
         if self._dir is not None:
             for path in self._dir.glob("*.json"):
-                tid = path.stem
-                if tid in summaries:
-                    continue
-                data = self._read_json(path)
-                if data is not None and data.get("session_id") == session_id:
-                    summaries[tid] = _summary_of(data)
-        return sorted(summaries.values(), key=lambda d: d["created_at"], reverse=True)
+                summary = self._summaries.get(path.stem)
+                if summary is None:  # written by an earlier run
+                    data = self._read_json(path)
+                    if data is None:
+                        continue
+                    summary = self._summaries[path.stem] = _summary_of(data)
+                found.append(summary)
+        mine = [s for s in found if s["session_id"] == session_id]
+        return sorted(mine, key=lambda d: d["created_at"], reverse=True)
 
     # --- internals ---
 
-    def _trim_cache(self) -> None:
+    def _keep_in_memory(self, trace: TurnTrace) -> None:
+        self._cache[trace.turn_id] = trace
         excess = len(self._cache) - self._max_turns
         if excess <= 0:
             return
@@ -240,6 +241,7 @@ class TraceStore:
         files.sort(key=lambda p: p.stat().st_mtime)  # oldest first
         for p in files[:excess]:
             p.unlink(missing_ok=True)
+            self._summaries.pop(p.stem, None)
 
     @staticmethod
     def _read_json(path: Path) -> dict | None:

@@ -7,8 +7,14 @@ the filesystem; the read-only tools ask only when they reach outside the workspa
 
 from __future__ import annotations
 
+import asyncio
+import codecs
+import io
 import os
 import re
+import threading
+from collections.abc import Iterator
+from itertools import takewhile
 from pathlib import Path, PurePath
 
 from .base import ToolContext, ToolResult, outside_reach
@@ -17,6 +23,7 @@ from .registry import registry
 
 _MAX_READ = 100_000
 _MAX_MATCHES = 200
+_SNIFF = 8192
 
 
 def _resolve(path: str, ctx: ToolContext) -> Path:
@@ -85,7 +92,7 @@ async def read_file(args: dict, ctx: ToolContext) -> ToolResult:
     p = _resolve(args["path"], ctx)
     if not p.is_file():
         return ToolResult(False, f"not a file: {p}")
-    data = p.read_text(errors="replace")
+    data = await asyncio.to_thread(p.read_text, errors="replace")
     # Keep both ends of a large file (head-only dropped the tail). No spill: the file itself
     # is the full copy on disk — the marker reports the true size so the agent knows.
     return ToolResult(True, bound_text(data, limit=_MAX_READ, label="read"))
@@ -183,10 +190,19 @@ async def edit_file(args: dict, ctx: ToolContext) -> ToolResult:
     approval_when=_glob_escapes,
 )
 async def glob_files(args: dict, ctx: ToolContext) -> ToolResult:
-    matches = sorted(str(x) for x in ctx.cwd.glob(args["pattern"]))
+    matches = await _search(lambda paths: sorted(map(str, paths)), ctx.cwd.glob(args["pattern"]))
     if not matches:
         return ToolResult(True, "(no matches)")
     return ToolResult(True, "\n".join(matches[:_MAX_MATCHES]))
+
+
+async def _search(fn, paths: Iterator[Path]):
+    """``fn(paths)`` in a worker thread, with ``paths`` running dry once the turn is cancelled."""
+    stop = threading.Event()
+    try:
+        return await asyncio.to_thread(fn, takewhile(lambda _: not stop.is_set(), paths))
+    finally:
+        stop.set()
 
 
 def _is_file(p: Path) -> bool:
@@ -222,17 +238,38 @@ async def grep(args: dict, ctx: ToolContext) -> ToolResult:
     except re.error as exc:
         return ToolResult(False, f"bad regex: {exc}")
     root = _resolve(args["path"], ctx) if args.get("path") else ctx.cwd
-    files = [root] if _is_file(root) else (p for p in root.rglob("*") if _is_file(p))
+    files = iter([root]) if _is_file(root) else root.rglob("*")
+    hits = await _search(lambda paths: _grep(rx, paths), files)
+    return ToolResult(True, "\n".join(hits) if hits else "(no matches)")
+
+
+def _grep(rx: re.Pattern, paths: Iterator[Path]) -> list[str]:
     hits: list[str] = []
-    for f in files:
-        try:
-            lines = f.read_text(errors="strict").splitlines()
-        except (UnicodeDecodeError, OSError):
-            continue  # skip binary / unreadable files
-        for i, line in enumerate(lines, 1):
+    for f in paths:
+        text = _text_or_none(f)
+        if text is None:
+            continue
+        for i, line in enumerate(text.splitlines(), 1):
             if rx.search(line):
                 hits.append(f"{f}:{i}: {line.strip()[:200]}")
                 if len(hits) >= _MAX_MATCHES:
                     hits.append("...[truncated]")
-                    return ToolResult(True, "\n".join(hits))
-    return ToolResult(True, "\n".join(hits) if hits else "(no matches)")
+                    return hits
+    return hits
+
+
+def _text_or_none(f: Path) -> str | None:
+    """The file as text, or None for a directory or a binary / unreadable file. A binary is
+    recognised from its first bytes, so a large one is never read whole."""
+    if not _is_file(f):
+        return None
+    try:
+        with open(f, "rb") as fh:
+            head = fh.read(_SNIFF)
+            if b"\x00" in head:
+                return None
+            codecs.getincrementaldecoder("utf-8")().decode(head)
+            data = head + fh.read()
+        return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
+    except (UnicodeDecodeError, OSError):
+        return None

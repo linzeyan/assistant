@@ -56,8 +56,22 @@ def test_fetch_url_rejects_non_http_without_network():
 
 class _FakeResp:
     def __init__(self, text: str, ctype: str = "text/plain"):
-        self.text = text
+        self._body = text.encode()
+        self.encoding = "utf-8"
         self.headers = {"content-type": ctype}
+        self.sent = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def aiter_bytes(self):
+        for i in range(0, len(self._body), 65536):
+            chunk = self._body[i : i + 65536]
+            self.sent += len(chunk)
+            yield chunk
 
     def raise_for_status(self) -> None:
         pass
@@ -73,7 +87,7 @@ class _FakeClient:
     async def __aexit__(self, *exc):
         return False
 
-    async def get(self, url):
+    def stream(self, method, url):
         return self._resp
 
 
@@ -103,3 +117,15 @@ def test_fetch_url_english_cap_unchanged(monkeypatch):
     body = res.content.split("\n...[truncated")[0]
     assert len(body) == 6000
     assert "10000 chars total" in res.content
+
+
+def test_fetch_url_stops_downloading_a_huge_body(monkeypatch):
+    # WHY: nobody approves a fetch, so a link to a disk image must not be read into memory whole
+    # just to keep its first few thousand characters.
+    import assistant.tools.web_tools as wt
+
+    resp = _FakeResp("a" * (wt._MAX_FETCH_BYTES * 2))
+    monkeypatch.setattr(wt.httpx, "AsyncClient", lambda **kw: _FakeClient(resp))
+    res = asyncio.run(fetch_url({"url": "https://example.com"}, ToolContext(cwd=".")))
+    assert res.ok and "truncated, over " in res.content
+    assert resp.sent < wt._MAX_FETCH_BYTES + 100_000

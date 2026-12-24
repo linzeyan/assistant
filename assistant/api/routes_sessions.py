@@ -12,6 +12,7 @@ import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from assistant.agent.tokens import estimate_messages_tokens
@@ -26,11 +27,11 @@ class CreateSessionRequest(BaseModel):
 
 @router.get("/sessions")
 async def list_sessions(request: Request):
-    sessions = request.app.state.sessions.list_sessions()
+    sessions = await asyncio.to_thread(request.app.state.sessions.list_sessions)
     # Logged so "my old conversation vanished" (#5) is diagnosable: this is exactly how many
     # the backend can see (in-memory + on-disk merged) at the moment the GUI asks.
     log.info("list sessions: %d found", len(sessions))
-    return {"sessions": sessions}
+    return JSONResponse({"sessions": sessions})
 
 
 @router.post("/sessions")
@@ -43,8 +44,10 @@ async def create_session(req: CreateSessionRequest, request: Request):
 async def search_sessions(request: Request, q: str = "", limit: int = 20):
     """Cross-session full-text search (F/S14). Declared BEFORE ``/sessions/{session_id}`` so the
     literal ``search`` path isn't captured as a session id by the dynamic route."""
-    results = request.app.state.sessions.search_sessions(q, limit=max(1, min(limit, 100)))
-    return {"query": q, "count": len(results), "results": results}
+    results = await asyncio.to_thread(
+        request.app.state.sessions.search_sessions, q, limit=max(1, min(limit, 100))
+    )
+    return JSONResponse({"query": q, "count": len(results), "results": results})
 
 
 @router.get("/sessions/{session_id}")
@@ -52,12 +55,12 @@ async def get_session(session_id: str, request: Request):
     session = request.app.state.sessions.get(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail=f"unknown session: {session_id}")
-    return {
+    return JSONResponse({
         "id": session.id,
         "model": session.model,
         "title": session.title or session.derived_title(),
         "messages": session.messages,
-    }
+    })
 
 
 @router.delete("/sessions")

@@ -977,11 +977,10 @@ class TelegramGateway:
         # trailing ":" matters — without it chat 12 would claim chat 123's conversations.
         return session_id == f"tg:{chat_id}" or session_id.startswith(f"tg:{chat_id}:")
 
-    def _chat_sessions(self, chat_id: int) -> list[dict]:
+    async def _chat_sessions(self, chat_id: int) -> list[dict]:
         """This chat's conversations, most-recently-used first (SessionStore's own order)."""
-        return [
-            s for s in self._sessions.list_sessions() if self._owns_session(chat_id, s["id"])
-        ]
+        sessions = await asyncio.to_thread(self._sessions.list_sessions)
+        return [s for s in sessions if self._owns_session(chat_id, s["id"])]
 
     async def _on_new(self, update: "Update", context) -> None:
         if not await self._ensure_allowed(update):
@@ -998,7 +997,7 @@ class TelegramGateway:
         if not await self._ensure_allowed(update):
             return
         chat_id = update.effective_chat.id
-        sessions = self._chat_sessions(chat_id)
+        sessions = await self._chat_sessions(chat_id)
         if not sessions:
             await update.message.reply_text(
                 "No saved conversations yet — send a message to start one."
@@ -1022,7 +1021,8 @@ class TelegramGateway:
     async def _apply_session_choice(self, query) -> None:
         _, _, sid = (query.data or "").partition(":")
         chat_id = query.message.chat.id
-        chosen = next((s for s in self._chat_sessions(chat_id) if s["id"] == sid), None)
+        sessions = await self._chat_sessions(chat_id)
+        chosen = next((s for s in sessions if s["id"] == sid), None)
         if chosen is None:
             await query.edit_message_text("That conversation is no longer available.")
             return

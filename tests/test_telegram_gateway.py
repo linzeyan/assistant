@@ -1118,7 +1118,7 @@ def test_owns_session_does_not_leak_between_chats():
     assert not gw._owns_session(4, "gui-session-id")
 
 
-def test_chat_sessions_lists_only_this_chats_conversations(tmp_path):
+async def test_chat_sessions_lists_only_this_chats_conversations(tmp_path):
     from assistant.agent.session import SessionStore
 
     store = SessionStore(tmp_path)
@@ -1128,7 +1128,7 @@ def test_chat_sessions_lists_only_this_chats_conversations(tmp_path):
         store.checkpoint(s)
     gw = _gateway()
     gw._sessions = store
-    assert {s["id"] for s in gw._chat_sessions(7)} == {"tg:7", "tg:7:aaa"}
+    assert {s["id"] for s in await gw._chat_sessions(7)} == {"tg:7", "tg:7:aaa"}
 
 
 async def test_sessions_tap_opens_the_conversation_shown_even_after_a_reorder(tmp_path):

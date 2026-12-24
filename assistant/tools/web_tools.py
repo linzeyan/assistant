@@ -34,6 +34,7 @@ _UA = "Mozilla/5.0 (Macintosh; Apple Silicon) Assistant/0.1"
 # hence two constants.
 _FETCH_UA = "Assistant/0.1 (+https://gitlab.com/linzeyan/assistant) python-httpx"
 _TIMEOUT = 12.0
+_MAX_FETCH_BYTES = 5_000_000
 _MAX_FETCH_CHARS = 6000  # cap fetched text so a long page can't blow the token budget
 
 
@@ -134,6 +135,15 @@ class _TextExtractor(HTMLParser):
                 self.parts.append(t)
 
 
+def _page_text(raw: bytes, encoding: str, html: bool) -> str:
+    body = raw.decode(encoding, "replace")
+    if not html:
+        return body.strip()
+    extractor = _TextExtractor()
+    extractor.feed(body)
+    return "\n".join(extractor.parts).strip()
+
+
 @registry.tool(
     name="web_search",
     description=(
@@ -204,26 +214,29 @@ async def fetch_url(args: dict, ctx: ToolContext) -> ToolResult:
             timeout=_TIMEOUT, follow_redirects=True, headers={"User-Agent": _FETCH_UA},
             event_hooks={"request": [_require_public]},
         ) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            ctype = resp.headers.get("content-type", "")
-            body = resp.text
+            async with client.stream("GET", url) as resp:
+                resp.raise_for_status()
+                raw = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    raw += chunk
+                    if len(raw) > _MAX_FETCH_BYTES:
+                        break
     except _NotPublic as exc:
         return ToolResult(False, f"fetch not allowed: {exc}")
     except Exception as exc:
         return ToolResult(False, f"fetch failed: {exc}")
-    if "html" in ctype.lower():
-        extractor = _TextExtractor()
-        extractor.feed(body)
-        text = "\n".join(extractor.parts).strip()
-    else:
-        text = body.strip()
+    cut_off = len(raw) > _MAX_FETCH_BYTES
+    html = "html" in resp.headers.get("content-type", "").lower()
+    text = await asyncio.to_thread(
+        _page_text, bytes(raw[:_MAX_FETCH_BYTES]), resp.encoding or "utf-8", html
+    )
     # The cap is expressed in characters, but the resource it protects is context TOKENS: a
     # CJK page tokenizes at ~1 token/char, so a plain [:cap] slice admitted ~4x the intended
     # context — one such page grew a turn by ~20k tokens and ground the whole machine into
     # swap (N94). Spend the same budget token-weighted instead: identical for English,
     # proportionally shorter for dense scripts.
     kept = cut_at_tokens(text, cap // 4)
-    if len(kept) < len(text):
-        kept += f"\n...[truncated, {len(text)} chars total]"
+    if len(kept) < len(text) or cut_off:
+        total = f"over {len(text)}" if cut_off else len(text)
+        kept += f"\n...[truncated, {total} chars total]"
     return ToolResult(True, kept or "(empty page)")
