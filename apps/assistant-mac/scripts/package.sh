@@ -26,6 +26,9 @@ rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
 cp "$APP_DIR/.build/release/$BIN_NAME" "$BUNDLE/Contents/MacOS/$BIN_NAME"
 cp "$APP_DIR/Resources/Info.plist" "$BUNDLE/Contents/Info.plist"
+if TAG="$(git -C "$ROOT_DIR" describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null)"; then
+    plutil -replace CFBundleShortVersionString -string "${TAG#v}" "$BUNDLE/Contents/Info.plist"
+fi
 # Optional icon: drop an AppIcon.icns into Resources/ to brand the app.
 if [ -f "$APP_DIR/Resources/AppIcon.icns" ]; then
     cp "$APP_DIR/Resources/AppIcon.icns" "$BUNDLE/Contents/Resources/AppIcon.icns"
