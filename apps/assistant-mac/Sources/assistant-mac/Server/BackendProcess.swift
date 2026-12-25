@@ -55,24 +55,29 @@ final class BackendProcess {
     /// update to evict a still-running stale server so the fresh code can be spawned
     /// (connect-or-spawn would otherwise reuse the old process).
     static func killOnPort(_ port: Int) {
-        let lsof = Process()
-        lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        lsof.arguments = ["-ti", "tcp:\(port)"]
-        let pipe = Pipe()
-        lsof.standardOutput = pipe
-        lsof.standardError = FileHandle.nullDevice
-        do { try lsof.run() } catch { return }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        lsof.waitUntilExit()
-        let pids = String(data: data, encoding: .utf8)?
-            .split(whereSeparator: \.isNewline)
-            .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) } ?? []
-        for pid in pids { kill(pid_t(pid), SIGTERM) }
+        let pids = listeners(onPort: port)
+        for pid in pids { kill(pid, SIGTERM) }
         if !pids.isEmpty {
             AppLog.log(
                 "evicting stale server on port \(port): "
                     + "SIGTERM pid(s) \(pids.map(String.init).joined(separator: " "))")
         }
+    }
+
+    /// The processes listening on `port`; those merely connected to it, this app included, are not.
+    static func listeners(onPort port: Int) -> [pid_t] {
+        let lsof = Process()
+        lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        lsof.arguments = ["-nP", "-t", "-iTCP:\(port)", "-sTCP:LISTEN"]
+        let pipe = Pipe()
+        lsof.standardOutput = pipe
+        lsof.standardError = FileHandle.nullDevice
+        do { try lsof.run() } catch { return [] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        lsof.waitUntilExit()
+        return String(data: data, encoding: .utf8)?
+            .split(whereSeparator: \.isNewline)
+            .compactMap { pid_t($0.trimmingCharacters(in: .whitespaces)) } ?? []
     }
 
     func spawn() {
