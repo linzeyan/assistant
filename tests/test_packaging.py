@@ -6,6 +6,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 APP = Path("apps/assistant-mac")
 
@@ -15,6 +17,7 @@ def _stub(path: Path, body: str = "") -> None:
     path.chmod(0o755)
 
 
+@pytest.mark.skipif(shutil.which("plutil") is None, reason="package.sh needs macOS; CI runs this in the package job")
 def test_fb20261225a_the_app_reports_the_version_it_was_released_as(tmp_path):
     """v0.5.0 and v0.6.0 both said 0.1.0 in Finder and About, so nobody could tell which one they had."""
     repo, bin_dir = tmp_path / "repo", tmp_path / "bin"

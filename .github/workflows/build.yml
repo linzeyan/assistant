@@ -10,7 +10,8 @@ on:
 jobs:
   test:
     name: Backend tests
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       # setup-uv publishes no major-version tag since v8, so it is pinned to a release commit.
@@ -31,7 +32,8 @@ jobs:
   # either the offending dep or an upper bound on requires-python; it is not "ignore it".
   deps:
     name: Dependency resolution (py${{ matrix.python }})
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false # one bad interpreter shouldn't hide the state of the others
       matrix:
@@ -60,6 +62,8 @@ jobs:
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3 — app-package builds the backend wheel via `uv build`
       - name: Swift version
         run: swift --version
+      - name: Test the packaging script
+        run: make setup && .venv/bin/python -m pytest -q tests/test_packaging.py
 
       # Import the Developer ID Application cert into a throwaway keychain so codesign can
       # find it non-interactively. The signing identity is read back from the keychain and

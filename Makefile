@@ -18,6 +18,7 @@ DIST    := dist
 APP     := Assistant
 # Interpreter the shipped .app resolves against — keep in sync with bootstrap.sh's default.
 PYVER   := 3.12
+MACOS   := 26.0
 
 .DEFAULT_GOAL := help
 .PHONY: help install setup setup-mlx setup-images setup-embeddings setup-vlm setup-audio setup-video test lock-check deps-check run backend app-build app-test app-run app-package app-notarize omlx clean
@@ -77,7 +78,8 @@ deps-check: lock-check  ## verify the shipped [all] install still resolves (over
 	$(UV) build --wheel --out-dir $(DIST)
 	rm -rf $(DIST)/.deps-venv
 	$(UV) venv --python $(PYVER) $(DIST)/.deps-venv
-	$(UV) pip install --python $(DIST)/.deps-venv/bin/python --dry-run \
+	MACOSX_DEPLOYMENT_TARGET=$(MACOS) $(UV) pip install --python $(DIST)/.deps-venv/bin/python \
+	  --python-platform aarch64-apple-darwin --dry-run \
 	  "$$(ls -t $(DIST)/assistant-*.whl | head -1)[all]"
 	rm -rf $(DIST)/.deps-venv
 
