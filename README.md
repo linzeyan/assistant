@@ -216,3 +216,9 @@ curl -s http://127.0.0.1:9981/status -H "$AUTH" | python3 -m json.tool
 curl -sN http://127.0.0.1:9981/chat -H "$AUTH" -H 'content-type: application/json' \
   -d '{"model":"<model-id>","message":"hello"}'      # SSE stream
 ```
+
+## Sponsor
+
+Donations are voluntary and don't unlock anything. Besides Ko-fi, you can send [USDT or BTC](https://linzeyan.github.io/support/).
+
+<a href="https://ko-fi.com/C7A32D2NFU"><img height="36" src="https://storage.ko-fi.com/cdn/kofi6.png?v=6" alt="Buy Me a Coffee at ko-fi.com"></a>

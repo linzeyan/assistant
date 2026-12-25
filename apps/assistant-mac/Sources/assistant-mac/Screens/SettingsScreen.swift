@@ -532,6 +532,12 @@ struct SettingsScreen: View {
             }
 
             dataPaths
+
+            Section("Sponsor") {
+                Link("Sponsor Assistant", destination: URL(string: "https://linzeyan.github.io/support/")!)
+                Text("Opens in your browser. Donations are voluntary and don't unlock anything.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
     }
