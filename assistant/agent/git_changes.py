@@ -49,24 +49,26 @@ def repo_root(cwd) -> Path | None:
 
 
 def dirty_paths(root: Path) -> dict[str, str]:
-    """Map repo-relative path -> porcelain status for every changed/untracked file. Empty
-    when the repo's local config names commands git would run (see module docstring)."""
+    """Map repo-relative path -> porcelain status for every changed/untracked file, new folders
+    opened up to their files. Empty when the repo's local config names commands git would run
+    (see module docstring)."""
     try:
         if _git(root, "config", "--local", "--get-regexp", _COMMAND_KEYS).stdout.strip():
             return {}
-        r = _git(root, "status", "--porcelain")
+        r = _git(root, "status", "--porcelain", "-z", "--untracked-files=all", text=False)
     except (OSError, subprocess.SubprocessError):
         return {}
     if r.returncode != 0:
         return {}
     out: dict[str, str] = {}
-    for line in r.stdout.splitlines():
-        if len(line) < 4:
+    entries = iter(r.stdout.decode("utf-8", "replace").split("\0"))
+    for entry in entries:
+        if len(entry) < 4:
             continue
-        code, path = line[:2], line[3:]
-        if " -> " in path:  # rename: "R  old -> new" — the new path is what exists now
-            path = path.split(" -> ", 1)[1]
-        out[path.strip('"')] = code
+        code, path = entry[:2], entry[3:]
+        if "R" in code or "C" in code:
+            next(entries, None)  # the old path follows; the new one is what exists now
+        out[path] = code
     return out
 
 

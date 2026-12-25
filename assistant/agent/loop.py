@@ -17,7 +17,7 @@ from assistant.tools.plan_tool import normalize_steps
 from assistant.tools.registry import ToolRegistry
 
 from .compaction import CompactionManager
-from .diff import Snapshot, build_turn_changes, read_snapshot
+from .diff import Snapshot, build_turn_changes, read_after, read_snapshot, read_snapshots
 from .git_changes import dirty_paths, head_bytes, repo_root
 from .hooks import HookRegistry
 from .llm_client import AsyncLLM
@@ -846,7 +846,7 @@ class AgentLoop:
         state["root"] = root
         if root is None:
             return  # not a git repo — shell changes simply aren't captured
-        state["pre_bytes"] = {rel: read_snapshot(root / rel) for rel in dirty_paths(root)}
+        state["pre_bytes"] = read_snapshots({rel: root / rel for rel in dirty_paths(root)})
 
     def _changes_this_turn(
         self, shell_state: dict, snapshots: dict[str, Snapshot], ctx: ToolContext
@@ -863,13 +863,14 @@ class AgentLoop:
         if root is None:
             return
         pre_bytes = state.get("pre_bytes", {})
-        for rel in dirty_paths(root):
+        for rel, code in dirty_paths(root).items():
             abspath = str(root / rel)
             if abspath in snapshots:
                 continue  # write/edit already captured this file
-            snapshots[abspath] = (
-                pre_bytes[rel] if rel in pre_bytes else head_bytes(root, rel)
-            )
+            if rel in pre_bytes:
+                snapshots[abspath] = pre_bytes[rel]
+            else:
+                snapshots[abspath] = None if code == "??" else head_bytes(root, rel)
 
     def _turn_diff_event(
         self, snapshots: dict[str, Snapshot], ctx: ToolContext
@@ -880,14 +881,14 @@ class AgentLoop:
         if not snapshots:
             return None
         pairs: dict[str, tuple[Snapshot, Snapshot]] = {}
+        after = read_after(snapshots)
         for key, before in snapshots.items():
             path = Path(key)
-            after = read_snapshot(path)
             try:
                 display = str(path.relative_to(ctx.cwd))
             except ValueError:
                 display = str(path)
-            pairs[display] = (before, after)
+            pairs[display] = (before, after[key])
         changes = build_turn_changes(pairs)
         if not changes.files:
             return None
