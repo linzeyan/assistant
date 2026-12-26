@@ -4,12 +4,49 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    paths: &inputs
+      - "Makefile"
+      - "apps/**"
+      - "assistant/**"
+      - "drive/**"
+      - "pyproject.toml"
+      - "skills/**"
+      - "tests/**"
+      - "uv.lock"
+      - ".github/workflows/build.yml"
+      - "!**/README.md"
   pull_request:
+    paths: *inputs
   workflow_dispatch:
 
 jobs:
+  changes:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Something to release since the previous tag
+        run: |
+          skip=(--exclude '*-*')
+          if [[ $GITHUB_REF_NAME == *-* ]]; then skip=(); fi
+          prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*.*' "${skip[@]}" HEAD^ 2>/dev/null) || exit 0
+          diff=$(git diff --no-renames "$prev" HEAD -- . ':(exclude,glob)*.md' ':(exclude,glob)**/README*.md' \
+            ':(exclude,glob)LICENSE*' ':!docs' ':!site')
+          if ! awk '/^(\+\+\+|---) / { next }
+              /^Binary files / { found = 1 }
+              /^[+-]/ && tolower($0) !~ /^[+-][ \t]*(value )?[<"]?[a-z_]*version[a-z_]*[">]*[ \t,:=]*["v]*[0-9]|^[+-][ \t]*<string>[0-9.]+<\/string>/ { found = 1 }
+              END { exit !found }' <<<"$diff"; then
+            echo "::error::only documents, the website or the version number changed since $prev: nothing to release"
+            exit 1
+          fi
+
   test:
     name: Backend tests
+    needs: changes
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -32,6 +69,8 @@ jobs:
   # either the offending dep or an upper bound on requires-python; it is not "ignore it".
   deps:
     name: Dependency resolution (py${{ matrix.python }})
+    needs: changes
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -50,6 +89,7 @@ jobs:
     runs-on: macos-26
     # A broken user-facing resolve must not produce a release artifact.
     needs: [test, deps]
+    if: ${{ !failure() && !cancelled() }}
     permissions:
       contents: write # needed by the release step on tag pushes
     env:
