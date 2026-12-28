@@ -93,8 +93,6 @@ struct AssistantClient {
         try await postJSON("/images/generate", body: ["prompt": prompt])
     }
 
-    func downloads() async throws -> DownloadsDTO { try await get("/downloads") }
-
     func startDownload(repoId: String) async throws {
         try await postJSONNoDecode("/models/download", body: ["repo_id": repoId])
     }
@@ -190,26 +188,41 @@ struct AssistantClient {
         message: String, model: String, sessionId: String?, interactiveApproval: Bool = true,
         thinking: Bool? = nil, reasoningEffort: String? = nil
     ) -> AsyncThrowingStream<ChatEvent, Error> {
+        stream(parse: { AssistantClient.parseSSELine($0) }) {
+            var request = self.request("/chat", method: "POST")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            var body: [String: Any] = [
+                "message": message, "model": model,
+                "interactive_approval": interactiveApproval,
+            ]
+            if let sessionId { body["session_id"] = sessionId }
+            if let thinking { body["thinking"] = thinking }
+            if let reasoningEffort { body["reasoning_effort"] = reasoningEffort }
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            return request
+        }
+    }
+
+    // --- background work (SSE) ---
+
+    /// Downloads, tool installs and model loads as they happen. Doesn't end by itself.
+    func progress() -> AsyncThrowingStream<ProgressDTO, Error> {
+        stream(parse: { AssistantClient.parseProgressLine($0) }) { self.request("/progress") }
+    }
+
+    private func stream<Event: Sendable>(
+        parse: @escaping @Sendable (String) -> Event?,
+        request: @escaping @Sendable () throws -> URLRequest
+    ) -> AsyncThrowingStream<Event, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    var request = self.request("/chat", method: "POST")
-                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    var body: [String: Any] = [
-                        "message": message, "model": model,
-                        "interactive_approval": interactiveApproval,
-                    ]
-                    if let sessionId { body["session_id"] = sessionId }
-                    if let thinking { body["thinking"] = thinking }
-                    if let reasoningEffort { body["reasoning_effort"] = reasoningEffort }
-                    request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-                    let (bytes, response) = try await session.bytes(for: request)
+                    let (bytes, response) = try await session.bytes(for: request())
                     if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                         throw ClientError.http(http.statusCode)
                     }
                     for try await line in bytes.lines {
-                        if let event = AssistantClient.parseSSELine(line) {
+                        if let event = parse(line) {
                             continuation.yield(event)
                         }
                     }
@@ -318,9 +331,7 @@ struct AssistantClient {
     /// Parse one SSE line (`data: {json}`) into a `ChatEvent`. Returns nil for non-data
     /// lines, empty payloads, or undecodable JSON. Factored out of `chat` for unit testing.
     static func parseSSELine(_ line: String) -> ChatEvent? {
-        guard line.hasPrefix("data:") else { return nil }
-        let payload = line.dropFirst("data:".count).trimmingCharacters(in: .whitespaces)
-        guard !payload.isEmpty, let data = payload.data(using: .utf8) else { return nil }
+        guard let data = ssePayload(line) else { return nil }
         guard var event = try? JSONDecoder().decode(ChatEvent.self, from: data) else { return nil }
         // `arguments` is whatever the tool takes, so it isn't modelled: it is kept as the
         // pretty-printed JSON the user reads before approving.
@@ -333,5 +344,15 @@ struct AssistantClient {
             event.argumentsText = String(decoding: text, as: UTF8.self)
         }
         return event
+    }
+
+    static func parseProgressLine(_ line: String) -> ProgressDTO? {
+        ssePayload(line).flatMap { try? JSONDecoder().decode(ProgressDTO.self, from: $0) }
+    }
+
+    private static func ssePayload(_ line: String) -> Data? {
+        guard line.hasPrefix("data:") else { return nil }
+        let payload = line.dropFirst("data:".count).trimmingCharacters(in: .whitespaces)
+        return payload.isEmpty ? nil : Data(payload.utf8)
     }
 }

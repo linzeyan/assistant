@@ -39,6 +39,7 @@ from assistant.api import (
     routes_memory,
     routes_models,
     routes_openai,
+    routes_progress,
     routes_sessions,
     routes_setup,
     routes_skills,
@@ -64,6 +65,7 @@ from assistant.models.mlx_embeddings import MlxEmbeddingBackend
 from assistant.models.mlx_video import MlxVideoBackend
 from assistant.models.mlx_vlm import MlxVLMBackend
 from assistant.models.service import ModelService
+from assistant.progress import ProgressBus
 from assistant.skills.discovery import SkillStore
 from assistant.tools import build_registry
 from assistant.tools.approval import PolicyApprover, Rule
@@ -82,13 +84,14 @@ _QUIET_PATHS = frozenset({"/status", "/downloads", "/preflight"})
 _BUNDLED_SKILLS_DIR = Path(__file__).resolve().parent.parent / "skills"
 
 
-def _build_model_service(settings: Settings, per_model=None, fusion=None):
+def _build_model_service(settings: Settings, per_model=None, fusion=None, on_change=lambda: None):
     """Construct the configured model backend behind the ``ModelService`` seam.
 
     Returns ``(service, cleanup)``; ``cleanup`` is an async callable that releases
     backend-specific resources (an HTTP client for omlx, loaded engines for mlx).
     ``per_model`` (a PerModelStore) supplies per-model generation overrides to the mlx and anthropic backends;
-    ``fusion`` (a FusionEngine) surfaces the virtual "fusion" panel+judge model.
+    ``fusion`` (a FusionEngine) surfaces the virtual "fusion" panel+judge model;
+    ``on_change`` is called when the mlx backend starts, ends or drops a model load.
     """
     if settings.model_backend == "omlx":
         from assistant.models.omlx_client import OmlxClient
@@ -150,6 +153,7 @@ def _build_model_service(settings: Settings, per_model=None, fusion=None):
         extra_model_dirs=settings.extra_model_dirs,
         per_model=per_model,
         fusion=fusion,
+        on_change=on_change,
     )
 
     async def cleanup() -> None:
@@ -191,7 +195,7 @@ async def lifespan(app: FastAPI):
         judge=settings.fusion_judge,
     )
     model_service, cleanup = _build_model_service(
-        settings, per_model=per_model_store, fusion=fusion
+        settings, per_model=per_model_store, fusion=fusion, on_change=app.state.progress.changed
     )
 
     registry = build_registry()
@@ -341,6 +345,7 @@ async def lifespan(app: FastAPI):
             download_timeout=settings.hf_hub_download_timeout,
         ),
         max_workers=settings.hf_download_max_workers,
+        on_change=app.state.progress.changed,
     )
     app.state.download_manager = download_manager
     # Managed-tool installs keyed by feature name.
@@ -443,6 +448,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Per-process secret the desktop app reads from an owner-only file (written by run()) and
     # presents on every request — see access.py for why loopback alone isn't enough.
     app.state.client_token = secrets.token_urlsafe(32)
+    app.state.progress = ProgressBus()
+    app.state.versions_revision = 0
 
     # Registered before log_requests so it sits inside it: refusals still get their log line.
     @app.middleware("http")
@@ -511,6 +518,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routes_models.router)
     app.include_router(routes_downloads.router)
     app.include_router(routes_setup.router)
+    app.include_router(routes_progress.router)
     app.include_router(routes_config.router)
     app.include_router(routes_chat.router)
     app.include_router(routes_sessions.router)
@@ -566,9 +574,29 @@ def _port_is_free(host: str, port: int) -> bool:
         return False
 
 
-def run() -> None:
+def _server(app: FastAPI, **options):
+    """A uvicorn server that ends the progress streams first when told to stop. It waits for open
+    responses, and the desktop app follows SIGTERM with SIGKILL two seconds later, which would
+    skip the clean-up in ``lifespan``."""
     import uvicorn
 
+    class Server(uvicorn.Server):
+        async def shutdown(self, sockets=None) -> None:
+            app.state.progress.close()
+            await super().shutdown(sockets)
+
+    return Server(uvicorn.Config(app, **options))
+
+
+def _serve(app: FastAPI, **options) -> None:
+    server = _server(app, **options)
+    with contextlib.suppress(KeyboardInterrupt):
+        server.run()
+    if not server.started:
+        raise SystemExit(3)  # uvicorn.run's own exit code for a failed start
+
+
+def run() -> None:
     from assistant.logging_setup import configure_logging
 
     settings = get_settings()
@@ -608,7 +636,7 @@ def run() -> None:
     _secure_private_paths(settings)
     app = create_app(settings)
     write_private(client_token_path(), app.state.client_token)
-    uvicorn.run(
+    _serve(
         app,
         host=settings.backend_host,
         port=settings.backend_port,

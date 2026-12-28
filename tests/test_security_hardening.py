@@ -326,16 +326,14 @@ async def test_writes_are_refused_when_the_workspace_is_root_or_home(tmp_path, m
 
 @pytest.fixture
 def run_env(tmp_path, monkeypatch):
-    """main.run() with uvicorn and logging stubbed, and every on-disk path under tmp_path."""
-    import uvicorn
-
+    """main.run() with the server and logging stubbed, and every on-disk path under tmp_path."""
     from assistant import logging_setup, main
 
     monkeypatch.setattr(config, "XDG_DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(config, "XDG_CONFIG_DIR", tmp_path / "cfg")
     monkeypatch.setattr(logging_setup, "configure_logging", lambda **kw: None)
     calls: list = []
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: calls.append((app, kw)))
+    monkeypatch.setattr(main, "_serve", lambda app, **kw: calls.append((app, kw)))
 
     def start(**overrides):
         # Port 0 always binds, so a backend the developer has running on 9981 can't fail these.

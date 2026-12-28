@@ -16,6 +16,12 @@ final class ChatModel {
     /// while subagents run, and each child is blocked until its own request is answered.
     var pendingApprovals: [PendingApproval] = []
 
+    /// The turn is running and no answer is being written: the model hasn't started yet, or a
+    /// tool is at work, or the model is reading what the tool returned.
+    var awaitingAnswer: Bool {
+        streaming && pendingApprovals.isEmpty && messages.last?.role != "assistant"
+    }
+
     /// This conversation's reasoning overrides (the Chat header menu), sent with every turn and
     /// beating the model's saved defaults. nil = use those defaults. Conversation-scoped rather
     /// than global: "think hard about this one" is a property of the task at hand, not of the

@@ -46,6 +46,11 @@ struct RootView: View {
                 detail
             }
         }
+        .task(id: controller.reachable ? controller.baseURLString : nil) {
+            if controller.reachable { await controller.progress.follow(controller.client) }
+        }
+        // Telegram and the API load models too, so the list follows the backend, not our buttons.
+        .onChange(of: controller.progress.loaded) { Task { await controller.refresh() } }
         // First run (no config.toml yet): gate the app behind the setup wizard.
         .sheet(isPresented: $controller.showFirstRun) {
             FirstRunWizard()

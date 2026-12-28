@@ -2,8 +2,8 @@
 
 `GET /preflight` reports what the GUI needs to guide first-run setup (paths, tools,
 model count). `POST /setup/install` installs a missing tool into the backend's own
-venv as a background task; the client polls via `/preflight` (which folds in install
-state) or `GET /setup/installs`.
+venv as a background task; its state is in `GET /progress`, `/preflight` and
+`GET /setup/installs`.
 """
 
 from __future__ import annotations
@@ -70,9 +70,18 @@ def _schedule_latest_refresh(app) -> None:
     task = getattr(app.state, "pypi_refresh_task", None)
     if task is not None and not task.done():
         return
-    app.state.pypi_refresh_task = asyncio.create_task(
-        asyncio.to_thread(fetch_latest_versions, app.state.settings)
-    )
+
+    async def refresh() -> None:
+        settings = app.state.settings
+        before = cached_latest_versions(settings)
+        await asyncio.to_thread(fetch_latest_versions, settings)
+        # Only news counts: the client answers with a /preflight, which starts the next refresh
+        # when this one failed (offline).
+        if cached_latest_versions(settings) != before:
+            app.state.versions_revision += 1
+            app.state.progress.changed()
+
+    app.state.pypi_refresh_task = asyncio.create_task(refresh())
 
 
 @router.get("/preflight")
@@ -81,8 +90,8 @@ async def get_preflight(request: Request):
     # Serve the cached PyPI-latest versions (empty on a cold process) WITHOUT blocking on the
     # network, and warm the cache in the background if stale. The "Runtime" box needs only
     # local facts (python/venv/config/models); the "update available" badges are eventually
-    # consistent — they appear on the next poll, and the client treats a missing flag as "no
-    # update". This is what cut Runtime's first paint from ~3s to instant on every launch.
+    # consistent — ``/progress`` tells the client when they are ready, and it treats a missing
+    # flag as "no update". This is what cut Runtime's first paint from ~3s to instant on every launch.
     if not latest_versions_fresh(settings):
         _schedule_latest_refresh(request.app)
     latest = cached_latest_versions(settings)
@@ -107,6 +116,7 @@ async def start_install(req: InstallRequest, request: Request):
             state,
             req.feature,
             partial(_run_install, upgrade=req.upgrade, source=source),
+            request.app.state.progress.changed,
         )
     )
     request.app.state.install_tasks[req.feature] = task

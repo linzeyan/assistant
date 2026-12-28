@@ -121,11 +121,9 @@ struct ModelsScreen: View {
                                 .font(.caption2).foregroundStyle(.yellow)
                         }
                         if model.loaded {
-                            Text("loaded")
-                                .font(.caption)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.green.opacity(0.2))
-                                .clipShape(Capsule())
+                            badge("loaded", .green)
+                        } else if controller.progress.loading == model.id {
+                            badge("loading", .orange)
                         }
                         if model.id == controller.selectedModel {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(.blue)
@@ -133,7 +131,7 @@ struct ModelsScreen: View {
                         }
                         // Load only chat-capable models, but a loaded model is always
                         // unloadable so its memory can be freed regardless of kind.
-                        if controller.busyModel == model.id {
+                        if controller.busyModel == model.id || controller.progress.loading == model.id {
                             ProgressView().controlSize(.small)
                         } else {
                             Button(model.loaded ? "Unload" : "Load") {
@@ -203,10 +201,16 @@ struct ModelsScreen: View {
             Text("Removes \(model.id) and its files from your model directory. "
                 + "This can't be undone.")
         }
-        // Refresh on open so the loaded state is current however the model got loaded — a
-        // GUI chat turn refreshes via onFinish, but a Telegram turn, the compat API, or a
-        // prior session loads the pool with no GUI event, leaving a stale "Load" until now.
+        // Loads announce themselves, but a checkpoint that appeared on disk doesn't.
         .task { await controller.refresh() }
+    }
+
+    private func badge(_ text: String, _ color: Color) -> some View {
+        Text(text)
+            .font(.caption)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(color.opacity(0.2))
+            .clipShape(Capsule())
     }
 
     /// Chat works for text LLMs (mlx-lm) and vision-language / omni models (mlx-vlm).

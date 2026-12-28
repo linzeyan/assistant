@@ -4,7 +4,7 @@ Downloads a HuggingFace repo into the configured download dir (the same cache ml
 use, so it's shared and de-duplicated). Discovery's scan then surfaces it in ``/models``. The
 lifecycle — progress, cancel, resume-after-restart, retry — lives in
 :class:`assistant.downloads.DownloadManager` (``app.state.download_manager``); these routes are
-thin wrappers. The client polls ``GET /downloads`` for live progress.
+thin wrappers. Live progress is in ``GET /progress``.
 """
 
 from __future__ import annotations

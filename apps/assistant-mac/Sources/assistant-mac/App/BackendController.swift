@@ -50,6 +50,8 @@ final class BackendController: ObservableObject {
     /// model-action failure — kept separate from `lastError` so a refresh doesn't wipe it.
     @Published var busyModel: String?
     @Published var modelActionError: String?
+    /// Observable on its own: its updates redraw only the views that read them.
+    let progress = BackendProgress()
     /// Drives the first-run setup wizard. Shown when the user hasn't been initialised
     /// (no config.toml) OR when no backend can even be launched yet (no dev/managed venv
     /// resolves) — the latter is the clean-install case that must bootstrap rather than

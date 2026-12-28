@@ -22,7 +22,7 @@ import logging
 import shutil
 import threading
 from dataclasses import replace
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 from assistant.agent.fusion import FUSION_MODEL_ID
@@ -99,6 +99,7 @@ class MlxModelService(ModelService):
         available_override: bool | None = None,
         per_model=None,
         fusion=None,
+        on_change: Callable[[], None] = lambda: None,
     ):
         self._models_dir = Path(models_dir)
         self._extra_dirs = [Path(d) for d in (extra_model_dirs or [])]
@@ -112,7 +113,9 @@ class MlxModelService(ModelService):
         else:
             _ram = _total_ram_bytes()
             mem_ceiling_bytes = int(_ram * _RAM_HEADROOM) if _ram else None
-        self._pool = pool or MlxEnginePool(max_loaded=max_loaded, mem_ceiling_bytes=mem_ceiling_bytes)
+        self._pool = pool or MlxEnginePool(
+            max_loaded=max_loaded, mem_ceiling_bytes=mem_ceiling_bytes, on_change=on_change
+        )
         # Cap for the concurrent lane (mlx_batch): how many /v1/messages requests may decode
         # together on one model. Each concurrent stream holds its own KV cache in unified
         # memory, so this is a memory knob as much as a throughput one; 0 disables the lane.
@@ -159,6 +162,9 @@ class MlxModelService(ModelService):
 
     async def reachable(self) -> bool:
         return self.available()
+
+    def residency(self) -> dict:
+        return {"loading": self._pool.loading, "loaded": self._pool.loaded_ids()}
 
     def reconfigure(
         self,

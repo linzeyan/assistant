@@ -112,6 +112,31 @@ async def test_resume_incomplete_respawns_interrupted_downloads(tmp_path):
     assert resumed.is_set() and mgr.snapshot()[0]["status"] == "done"
 
 
+async def test_fb20261228a_quitting_mid_download_resumes_it_at_the_next_start(tmp_path):
+    # Shutdown cancels the task, and so does a user's cancel of a queued download. Only the
+    # second one may be remembered as "cancelled": nothing resumes a cancelled download.
+    started = asyncio.Event()
+    calls: list[str] = []
+
+    async def endless(repo_id, target, state, cancel):
+        started.set()
+        await asyncio.Event().wait()
+
+    async def runner(repo_id, target, state, cancel):
+        calls.append(repo_id)
+
+    first = _manager(tmp_path, runner=endless)
+    first.start("org/running")
+    first.start("org/waiting")
+    await started.wait()
+    await first.aclose()
+
+    second = _manager(tmp_path, runner=runner)
+    await second.resume_incomplete()
+    await asyncio.gather(*second._tasks.values())
+    assert calls == ["org/running", "org/waiting"]
+
+
 async def test_remove_drops_entry_and_does_not_resurrect(tmp_path):
     async def runner(repo_id, target, state, cancel):
         state.downloaded_bytes = 1000
@@ -292,15 +317,23 @@ def test_manager_binds_env_and_max_workers_onto_default_runner(tmp_path):
 
     from assistant.downloads import _subprocess_runner
 
+    def announce() -> None: ...
+
     mgr = DownloadManager(
         target_dir=tmp_path / "models",
         state_path=tmp_path / "downloads.json",
         env={"HF_HUB_DISABLE_XET": "1"},
         max_workers=2,
+        on_change=announce,
     )
     assert isinstance(mgr._runner, functools.partial)
     assert mgr._runner.func is _subprocess_runner
-    assert mgr._runner.keywords == {"env": {"HF_HUB_DISABLE_XET": "1"}, "max_workers": 2}
+    assert mgr._runner.keywords == {
+        "env": {"HF_HUB_DISABLE_XET": "1"}, "max_workers": 2, "on_progress": announce,
+    }
+    # Saving the download settings builds a new runner; the bar must keep moving after that.
+    mgr.set_download_options(env={}, max_workers=4)
+    assert mgr._runner.keywords == {"env": {}, "max_workers": 4, "on_progress": announce}
 
 
 async def test_subprocess_runner_passes_max_workers_and_merged_env(tmp_path, monkeypatch):

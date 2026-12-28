@@ -67,7 +67,7 @@ struct SettingsScreen: View {
     var body: some View {
         // Split into tabs (B1): the single Form had grown to ~11 sections. Grouping by
         // concern — Backend / Agent / Gateways / Advanced — keeps each screen scannable.
-        // load() + the preflight poll live on the TabView so every tab shares one refresh.
+        // load() and the preflight fetch live on the TabView so every tab shares them.
         TabView {
             backendTab.tabItem { Label("Backend", systemImage: "server.rack") }
             agentTab.tabItem { Label("Agent", systemImage: "brain") }
@@ -78,15 +78,20 @@ struct SettingsScreen: View {
         }
         .padding()
         .task { await load() }
-        // Poll preflight only while reachable so the Advanced tab's Managed tools / Data
-        // paths reflect live install state; the bootstrap panel drives the unreachable case.
-        .task(id: controller.reachable) {
-            guard controller.reachable else { return }
-            while !Task.isCancelled {
-                await refreshPreflight()
-                try? await Task.sleep(for: .seconds(3))
-            }
+        // Fetched again whenever an install or a version check changes the answer; the
+        // bootstrap panel drives the unreachable case.
+        .task(id: PreflightInputs(
+            reachable: controller.reachable, installs: controller.progress.installs,
+            versionsRevision: controller.progress.versionsRevision)
+        ) {
+            if controller.reachable { await refreshPreflight() }
         }
+    }
+
+    private struct PreflightInputs: Equatable {
+        let reachable: Bool
+        let installs: [InstallDTO]
+        let versionsRevision: Int
     }
 
     // MARK: - Tabs
@@ -545,7 +550,8 @@ struct SettingsScreen: View {
     // MARK: - Managed tools + data paths (absorbed from the former Setup tab)
 
     private func refreshPreflight() async {
-        preflight = try? await controller.client.preflight()
+        // A change during the request cancels it; the rows stay until the next answer.
+        if let answer = try? await controller.client.preflight() { preflight = answer }
     }
 
     @ViewBuilder
@@ -993,6 +999,7 @@ struct SettingsScreen: View {
             )
             savedNote = "Applied."
             await controller.refresh()
+            await refreshPreflight()  // the data paths' "exists" marks
         } catch {
             savedNote = "Apply failed: \(error)"
         }

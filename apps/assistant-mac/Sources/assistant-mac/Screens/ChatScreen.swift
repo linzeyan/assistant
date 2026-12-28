@@ -277,15 +277,40 @@ private struct Transcript: View {
                             isStreaming: chat.streaming && message.id == chat.messages.last?.id
                         )
                     }
+                    if chat.awaitingAnswer { WaitingRow().id(WaitingRow.id) }
                 }
                 .padding()
             }
             .onChange(of: chat.messages.count) { _, _ in
-                if let last = chat.messages.last {
+                if chat.awaitingAnswer {
+                    withAnimation { proxy.scrollTo(WaitingRow.id, anchor: .bottom) }
+                } else if let last = chat.messages.last {
                     withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
             }
         }
+    }
+}
+
+/// Holds the answer's place until its first words. Reading a large model from disk takes up to
+/// a minute, so that wait is named; the others are short and only show the dots.
+private struct WaitingRow: View {
+    static let id = "waiting"
+    @EnvironmentObject var controller: BackendController
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TypingIndicator()
+            if let model = controller.progress.loadBlocking(controller.selectedModel) {
+                Text("Loading \(model)…")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .padding(10)
+        .background(Color.gray.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -539,8 +564,8 @@ private struct AssistantBubble: View {
                                      systemImage: "wrench.and.screwdriver", text: inner)
                 }
             }
-            // Until prose streams in, show a working indicator (the model may be loading
-            // or emitting a hidden <think> block) so the turn never looks frozen.
+            // Until prose streams in, show a working indicator (the model may be emitting a
+            // hidden <think> block) so the turn never looks frozen.
             if isStreaming && proseText.isEmpty {
                 TypingIndicator()
             } else if segments.isEmpty {

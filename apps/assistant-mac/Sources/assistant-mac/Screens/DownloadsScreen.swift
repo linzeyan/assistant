@@ -4,7 +4,6 @@ import SwiftUI
 struct DownloadsScreen: View {
     @EnvironmentObject var controller: BackendController
     @State private var repoId = ""
-    @State private var downloads: [DownloadDTO] = []
     @State private var error: String?
     // Which row's repo id was just copied — flips its icon to a checkmark briefly as feedback.
     @State private var copiedRepo: String?
@@ -14,9 +13,6 @@ struct DownloadsScreen: View {
             HStack {
                 Text("Downloads").font(.title2).bold()
                 Spacer()
-                Button { Task { await refresh() } } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
             }
             .padding()
 
@@ -36,7 +32,7 @@ struct DownloadsScreen: View {
                 Text(error).foregroundStyle(.red).font(.caption).padding(.horizontal)
             }
 
-            if downloads.isEmpty {
+            if controller.progress.downloads.isEmpty {
                 ContentUnavailableView(
                     "No downloads",
                     systemImage: "arrow.down.circle",
@@ -46,7 +42,7 @@ struct DownloadsScreen: View {
                 // (without this it's pinned to the top by the outer .top alignment).
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(downloads) { item in
+                List(controller.progress.downloads) { item in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(item.repoId).lineLimit(1)
@@ -61,7 +57,7 @@ struct DownloadsScreen: View {
                             .help("Copy repo id")
                             Spacer()
                             // A determinate bar creeps imperceptibly on a huge, slow download (a
-                            // 66 GB repo at ~1.6 MB/s moves ~0.05%/poll), so the row looks frozen.
+                            // 66 GB repo at ~1.6 MB/s moves 0.0025% a second), so the row looks frozen.
                             // A small spinner is an unambiguous "still working" cue that a barely-
                             // moving bar can't give on its own.
                             if item.status == "downloading" {
@@ -99,13 +95,6 @@ struct DownloadsScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        // Poll while the screen is visible so in-progress downloads update live.
-        .task {
-            while !Task.isCancelled {
-                await refresh()
-                try? await Task.sleep(for: .seconds(2))
-            }
-        }
     }
 
     private func start() {
@@ -117,15 +106,9 @@ struct DownloadsScreen: View {
             error = "Repo id must be a single 'namespace/name' with no spaces or line breaks."
             return
         }
-        Task {
-            do {
-                try await controller.client.startDownload(repoId: rid)
-                repoId = ""
-                error = nil
-                await refresh()
-            } catch {
-                self.error = String(describing: error)
-            }
+        perform {
+            try await $0.startDownload(repoId: rid)
+            repoId = ""
         }
     }
 
@@ -139,51 +122,25 @@ struct DownloadsScreen: View {
         }
     }
 
-    private func cancel(_ repoId: String) {
+    private func cancel(_ repoId: String) { perform { try await $0.cancelDownload(repoId: repoId) } }
+    private func retry(_ repoId: String) { perform { try await $0.retryDownload(repoId: repoId) } }
+    private func remove(_ repoId: String) { perform { try await $0.removeDownload(repoId: repoId) } }
+
+    /// The list itself changes through `controller.progress`, once the backend has acted.
+    private func perform(_ action: @escaping (AssistantClient) async throws -> Void) {
         Task {
             do {
-                try await controller.client.cancelDownload(repoId: repoId)
-                await refresh()
+                try await action(controller.client)
+                error = nil
             } catch {
                 self.error = String(describing: error)
             }
-        }
-    }
-
-    private func retry(_ repoId: String) {
-        Task {
-            do {
-                try await controller.client.retryDownload(repoId: repoId)
-                await refresh()
-            } catch {
-                self.error = String(describing: error)
-            }
-        }
-    }
-
-    private func remove(_ repoId: String) {
-        Task {
-            do {
-                try await controller.client.removeDownload(repoId: repoId)
-                await refresh()
-            } catch {
-                self.error = String(describing: error)
-            }
-        }
-    }
-
-    private func refresh() async {
-        do {
-            downloads = try await controller.client.downloads().downloads
-            error = nil
-        } catch {
-            self.error = String(describing: error)
         }
     }
 
     private func progressLine(_ item: DownloadDTO) -> some View {
         Text(Self.progressText(item))
-            .font(.caption2).foregroundStyle(.secondary)
+            .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
     }
 
     /// "123 MB / 456 MB · 27% · 12.3 MB/s · ETA 2m 30s" — omitting parts that aren't known yet.

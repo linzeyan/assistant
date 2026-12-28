@@ -305,14 +305,19 @@ def install_command(
 
 
 async def perform_install(
-    state: dict, feature: str, runner: Callable[[str], object]
+    state: dict,
+    feature: str,
+    runner: Callable[[str], object],
+    on_change: Callable[[], None] = lambda: None,
 ) -> None:
     """Run one install, recording its lifecycle in `state` (testable: the runner is
-    injected so this never shells out under test)."""
+    injected so this never shells out under test). `on_change` follows each new status."""
     package = FEATURES[feature]["package"]
     state[feature] = {"feature": feature, "package": package, "status": "installing", "error": None}
+    on_change()
     try:
         await asyncio.to_thread(runner, feature)
         state[feature] = {"feature": feature, "package": package, "status": "done", "error": None}
     except Exception as exc:
         state[feature] = {"feature": feature, "package": package, "status": "error", "error": str(exc)}
+    on_change()

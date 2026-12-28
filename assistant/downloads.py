@@ -145,7 +145,10 @@ class DownloadManager:
         runner: Runner | None = None,
         env: dict[str, str] | None = None,
         max_workers: int = 8,
+        on_change: Callable[[], None] = lambda: None,
     ):
+        self._on_change = on_change  # called after every status change and progress step
+        self._closing = False
         self._target_dir = Path(target_dir)
         self._state_path = Path(state_path)
         self._size_fn = size_fn or _hf_total_size
@@ -153,7 +156,7 @@ class DownloadManager:
         # onto the default subprocess runner, so the call site stays the fixed Runner signature and
         # an injected test runner is unaffected.
         self._runner = runner or functools.partial(
-            _subprocess_runner, env=env, max_workers=max_workers
+            _subprocess_runner, env=env, max_workers=max_workers, on_progress=on_change
         )
         self._states: dict[str, DownloadState] = {}
         self._tasks: dict[str, asyncio.Task] = {}
@@ -174,7 +177,7 @@ class DownloadManager:
         the env/workers it was spawned with. No-op safety isn't needed: routes_config only calls this
         on the real manager (tests inject their own runner and never call it)."""
         self._runner = functools.partial(
-            _subprocess_runner, env=env, max_workers=max_workers
+            _subprocess_runner, env=env, max_workers=max_workers, on_progress=self._on_change
         )
 
     def start(self, repo_id: str) -> dict:
@@ -266,8 +269,13 @@ class DownloadManager:
                     log.warning("reaped orphaned download subprocess pid=%s", pid)
 
     async def aclose(self) -> None:
-        for task in list(self._tasks.values()):
+        """Stop for shutdown. Unfinished downloads keep their status on disk, which is what
+        ``resume_incomplete`` looks for at the next start."""
+        self._closing = True
+        tasks = list(self._tasks.values())
+        for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     # --- internals ---
     def _spawn(self, repo_id: str) -> None:
@@ -308,7 +316,8 @@ class DownloadManager:
                         state.downloaded_bytes = state.total_bytes
                     log.info("download done: %s (%d bytes)", repo_id, state.downloaded_bytes)
         except asyncio.CancelledError:
-            state.status = "cancelled"
+            if not self._closing:
+                state.status = "cancelled"
             raise
         except Exception as exc:
             state.status = "cancelled" if cancel.is_set() else "error"
@@ -329,6 +338,7 @@ class DownloadManager:
             os.replace(tmp, self._state_path)  # atomic
         except OSError as exc:
             log.warning("could not persist downloads.json: %s", exc)
+        self._on_change()  # every status change is persisted, so this covers them all
 
     def _load(self) -> None:
         if not self._state_path.is_file():
@@ -404,6 +414,7 @@ async def _subprocess_runner(
     *,
     env: dict[str, str] | None = None,
     max_workers: int = 8,
+    on_progress: Callable[[], None] = lambda: None,
 ) -> None:
     log.info(
         "download start: %s -> %s (max_workers=%d, xet_disabled=%s)",
@@ -471,6 +482,7 @@ async def _subprocess_runner(
                 if window >= _RATE_WINDOW_S:
                     state.rate_bps = max(0.0, (bytes_now - rate_anchor_b) / window)
                     rate_anchor_t, rate_anchor_b = now, bytes_now
+                on_progress()
         if cancel.is_set():
             return
         await drainer  # let the last stderr lines land before we inspect the tail

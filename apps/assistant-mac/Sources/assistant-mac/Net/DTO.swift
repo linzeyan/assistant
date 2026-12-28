@@ -200,8 +200,18 @@ struct DownloadDTO: Decodable, Identifiable, Hashable {
     var isResumable: Bool { status == "error" || status == "cancelled" }
 }
 
-struct DownloadsDTO: Decodable {
+/// One event of `GET /progress`: the whole state, never a difference.
+struct ProgressDTO: Decodable {
     let downloads: [DownloadDTO]
+    let installs: [InstallDTO]
+    let loading: String?
+    let loaded: [String]
+    let versionsRevision: Int
+
+    enum CodingKeys: String, CodingKey {
+        case downloads, installs, loading, loaded
+        case versionsRevision = "versions_revision"
+    }
 }
 
 // --- preflight / setup ---

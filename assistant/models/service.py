@@ -39,6 +39,11 @@ class ModelService(ABC):
         self, messages: list[dict], model: str, tools: list[dict] | None = None, **params
     ) -> AsyncIterator[dict]: ...
 
+    def residency(self) -> dict:
+        """The model being loaded right now and the ones in memory, for ``GET /progress``. Empty
+        by default: a backend that holds its models elsewhere isn't told when that changes."""
+        return {"loading": None, "loaded": []}
+
     async def context_window(self, model: str) -> int | None:
         """Best-effort context length (tokens) for ``model``, used by compaction to decide
         when to summarize. ``None`` means unknown — the caller falls back to config. Concrete

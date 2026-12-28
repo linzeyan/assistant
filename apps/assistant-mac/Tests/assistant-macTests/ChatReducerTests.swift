@@ -30,6 +30,24 @@ struct ChatReducerTests {
         #expect(model.messages.isEmpty)
     }
 
+    /// Loading a large model takes up to a minute, and the transcript showed nothing at all
+    /// until the first word of the answer.
+    @Test func fb20261228d_theWaitForAnAnswerIsShown() throws {
+        let model = ChatModel()
+        var current: Int?
+        #expect(!model.awaitingAnswer)
+        model.messages.append(ChatMessage(role: "user", text: "hi"))
+        model.streaming = true
+        #expect(model.awaitingAnswer)
+        model.reduce(try event(#"{"type":"assistant_delta","content":"Let me look."}"#), currentAssistant: &current)
+        #expect(!model.awaitingAnswer)
+        model.reduce(try event(#"{"type":"tool_call","name":"bash"}"#), currentAssistant: &current)
+        #expect(model.awaitingAnswer)
+        // The approval bar already says what the turn is waiting for.
+        model.reduce(try event(#"{"type":"approval_request","token":"t","name":"bash"}"#), currentAssistant: &current)
+        #expect(!model.awaitingAnswer)
+    }
+
     @Test func toolCallBreaksAssistantRunAndAddsRow() throws {
         let model = ChatModel()
         var current: Int?

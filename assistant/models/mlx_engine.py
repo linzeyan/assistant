@@ -1116,6 +1116,7 @@ class MlxEnginePool:
         loader: Callable[..., object] | None = None,
         pinned: set[str] | None = None,
         mem_ceiling_bytes: int | None = None,
+        on_change: Callable[[], None] = lambda: None,
     ):
         # None / <=0 means "no count cap — the memory ceiling alone gates residency", which is
         # what lets several models stay resident when they fit (fusion prefetch, fast switching).
@@ -1140,6 +1141,10 @@ class MlxEnginePool:
         # count-only LRU it was before, so the guardrail is strictly opt-in via mem_ceiling_gb.
         self._ceiling = mem_ceiling_bytes if (mem_ceiling_bytes and mem_ceiling_bytes > 0) else None
         self._lock = asyncio.Lock()
+        # The model a load is running for: at most one, since loads hold the lock.
+        self.loading: str | None = None
+        # Called when ``loading`` or the set of resident models changes.
+        self._on_change = on_change
 
     def _effective_max(self) -> int | None:
         """Count cap actually enforced: the configured one, or — when neither a cap nor a memory
@@ -1189,6 +1194,8 @@ class MlxEnginePool:
             # draft_path is appended only when set so injected test loaders (and any older
             # two-arg loader) keep their (path, forced_kind) signature.
             args = (path, forced_kind) if draft_path is None else (path, forced_kind, draft_path)
+            self.loading = model_id
+            self._on_change()
             try:
                 engine = await asyncio.get_running_loop().run_in_executor(
                     executor, self._loader, *args
@@ -1196,10 +1203,14 @@ class MlxEnginePool:
             except BaseException:
                 # A failed load still ran mlx code on this thread, so it retires like any other.
                 _retire_executor(executor)
+                self.loading = None
+                self._on_change()
                 raise
+            self.loading = None
             self._executors[model_id] = executor
             self._loaded[model_id] = engine
             self._loaded.move_to_end(model_id)
+            self._on_change()
             # Refine the disk estimate with the real footprint when MLX exposes it. The lock is
             # held and the cache was just cleared on eviction, so the active-memory delta is this
             # model's own contribution; fall back to the estimate (tests / non-MLX / no delta).
@@ -1335,6 +1346,7 @@ class MlxEnginePool:
                     _retire_executor(executor)  # never a bare shutdown — see _retire_executor
                 log.info("unloading model from pool: %s (pool now: %s)", model_id, self.loaded_ids())
                 _release_mlx_memory()
+                self._on_change()
             else:
                 log.info("unload requested for model not in pool: %s", model_id)
             return removed
