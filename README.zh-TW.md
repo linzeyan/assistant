@@ -84,6 +84,13 @@ claude
 模型名稱會模糊比對你的本機模型（短 id、檔名或子字串都行，不用加 `mlx-community/` 前綴）。
 OpenAI 風格的用戶端也能用，走 `GET /v1/models` 和 `POST /v1/chat/completions`。
 
+Claude Code 不認得本機模型的名稱，會假設 context 有 1M token，對話很長時還沒壓縮就先超過模型的上限。
+請設成模型真正的上限，也就是模型 `config.json` 裡的 `max_position_embeddings`：
+
+```sh
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=262144
+```
+
 提示：挑擅長呼叫工具的模型（Coder／Instruct 版本）。Models 分頁會用 ⚠️ 標出已知不擅長工具的模型。
 
 ---

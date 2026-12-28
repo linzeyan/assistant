@@ -480,6 +480,39 @@ def test_render_prompt_normalizes_for_system_first_strict_template():
     assert _render_prompt(_system_first_strict, _CC_SHAPE, tools=None) == "RENDERED"
 
 
+def test_fb20261228c_a_late_system_message_does_not_cost_the_tool_structure():
+    # Claude Code puts a system message after the first user turn of every conversation. Rewriting
+    # the whole list for it turned each earlier tool call into prose like "[called: Read(...)]",
+    # so a model with real tool slots never saw its own calls again.
+    seen: list[list[dict]] = []
+
+    def system_first(messages, tools=None, add_generation_prompt=True, tokenize=False):
+        _system_first_strict(messages)
+        seen.append(messages)
+        return "RENDERED"
+
+    _render_prompt(system_first, _CC_SHAPE, tools=[{"type": "function"}])
+    (rendered,) = seen
+    assert any(m.get("tool_calls") for m in rendered)
+    assert any(m["role"] == "tool" for m in rendered)
+    late = next(i for i, m in enumerate(_CC_SHAPE) if i and m["role"] == "system")
+    assert rendered[late]["role"] == "user"
+    assert "stay on task" in rendered[late]["content"]
+
+
+def test_a_new_late_system_message_leaves_the_cached_prefix_alone():
+    # Hoisted into the first message it would change the head of the prompt, and every token
+    # after it would be prefilled again.
+    def render(messages, tools=None, add_generation_prompt=True, tokenize=False):
+        _system_first_strict(messages)
+        return "".join(f"<{m['role']}>{m['content']}" for m in messages)
+
+    before = _render_prompt(render, _CC_SHAPE, tools=None)
+    after = _render_prompt(
+        render, [*_CC_SHAPE, {"role": "system", "content": "new reminder"}], tools=None)
+    assert after.startswith(before) and "new reminder" in after[len(before):]
+
+
 def test_render_prompt_does_not_normalize_when_template_accepts_shape():
     # A tool-aware template that renders the original must keep the EXACT (structured) messages —
     # normalisation is a failure-path-only fallback and must never touch the happy path.
@@ -819,6 +852,20 @@ def test_load_vlm_refuses_checkpoint_without_chat_template(monkeypatch):
         mlx_engine._load_vlm(Path("/m/broken"))
 
 
+def test_load_vlm_names_the_outdated_package_instead_of_blaming_the_checkpoint(monkeypatch):
+    # Qwen3.8 on mlx-vlm 0.3.9: the checkpoint is fine and updating the package fixes it, but the
+    # message said to pick another model.
+    mlx_vlm = types.ModuleType("mlx_vlm")
+
+    def load(path):
+        raise ValueError("Model type qwen3_5 not supported.")
+
+    mlx_vlm.load = load
+    monkeypatch.setitem(sys.modules, "mlx_vlm", mlx_vlm)
+    with pytest.raises(mlx_engine.ModelLoadError, match="Installed mlx-vlm is .* update it"):
+        mlx_engine._load_vlm(Path("/m/new"))
+
+
 def test_load_vlm_accepts_checkpoint_with_chat_template(monkeypatch):
     # Template on the processor OR its tokenizer is fine — both are where mlx-vlm puts it.
     processor = types.SimpleNamespace(
@@ -932,6 +979,13 @@ def test_think_wrapped_history_maps_to_thinking_field_for_harmony():
     out = _messages_for_template(msgs, harmony=True)
     assert out[0]["content"] == "The answer."
     assert out[0]["thinking"] == "Reasoned."
+
+
+def test_an_api_clients_reasoning_field_reaches_the_harmony_template():
+    # /v1/messages hands thinking blocks back as ``reasoning_content``, the field Qwen reads;
+    # gpt-oss's template reads ``thinking``.
+    msgs = [{"role": "assistant", "content": "", "reasoning_content": "Reasoned."}]
+    assert _messages_for_template(msgs, harmony=True)[0]["thinking"] == "Reasoned."
 
 
 def test_think_wrapped_history_untouched_for_non_harmony():

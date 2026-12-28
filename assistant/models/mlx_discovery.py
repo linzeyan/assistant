@@ -142,8 +142,9 @@ def _is_image_model(cfg: dict, d: Path) -> bool:
     blob = f"{(archs[0] if archs else '')} {cfg.get('_class_name') or ''}".lower()
     if any(m in blob for m in _IMAGE_CLASS_MARKERS) and "video" not in blob:
         return True
-    cls = str(_read_model_index(d).get("_class_name") or "").lower()
-    return any(m in cls for m in _IMAGE_CLASS_MARKERS) and "video" not in cls
+    # Any other diffusers pipeline is an image model too: a chat checkpoint never ships a
+    # model_index.json, and the callers have already taken the video ones out.
+    return bool(_read_model_index(d).get("_class_name"))
 
 
 def classify_kind(d: Path) -> str:

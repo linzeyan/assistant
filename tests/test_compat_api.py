@@ -18,6 +18,7 @@ from assistant.api.compat import (
 )
 from assistant.config import Settings
 from assistant.main import create_app
+from assistant.models.mlx_engine import ModelLoadError
 from assistant.models.types import ModelInfo
 from tests._http import local_client
 
@@ -475,3 +476,114 @@ def test_anthropic_stream_error_event_keeps_envelope(tmp_path):
             "messages": [{"role": "user", "content": "hi"}]})
     err = next(d for d in _sse_data(r.text) if d.get("type") == "error")
     _assert_anthropic_error(err, "api_error")
+
+
+# --- reasoning, effort and load failures, as Claude Code 2.1 sends and reads them ---
+
+_THOUGHT_THEN_CALL = [
+    {"type": "reasoning", "content": "I should "},
+    {"type": "reasoning", "content": "read it."},
+    {"type": "text", "content": "Reading."},
+    {"type": "tool_calls", "tool_calls": [{"id": "c1", "name": "Read", "arguments": {"p": 1}}]},
+]
+
+
+def _post(tmp_path, svc, body, path="/v1/messages"):
+    with _client(tmp_path) as client:
+        client.app.state.model_service = svc
+        return client.post(path, json={
+            "model": "gemma-4", "max_tokens": 50,
+            "messages": [{"role": "user", "content": "hi"}], **body,
+        })
+
+
+def test_fb20261228b_anthropic_stream_puts_reasoning_in_its_own_block(tmp_path):
+    # In a text block the scratchpad is the answer: Claude Code printed it, and scripts reading
+    # its output got "…</think> 8473" instead of 8473.
+    r = _post(tmp_path, _FakeService(events=_THOUGHT_THEN_CALL),
+              {"stream": True, "thinking": {"type": "adaptive"}})
+    data = _sse_data(r.text)
+    starts = [(d["index"], d["content_block"]["type"]) for d in data
+              if d["type"] == "content_block_start"]
+    assert starts == [(0, "thinking"), (1, "text"), (2, "tool_use")]
+    assert [d["index"] for d in data if d["type"] == "content_block_stop"] == [0, 1, 2]
+    thought = "".join(d["delta"].get("thinking", "") for d in data
+                      if d["type"] == "content_block_delta")
+    assert thought == "I should read it."
+
+
+def test_anthropic_nonstream_puts_reasoning_first(tmp_path):
+    r = _post(tmp_path, _FakeService(events=_THOUGHT_THEN_CALL), {"thinking": {"type": "adaptive"}})
+    assert [b["type"] for b in r.json()["content"]] == ["thinking", "text", "tool_use"]
+
+
+def test_reasoning_is_left_out_for_a_client_that_did_not_ask_for_it(tmp_path):
+    # Anthropic only returns thinking when it is on, and plain clients read ``content[0].text``.
+    for stream in (False, True):
+        r = _post(tmp_path, _FakeService(events=_THOUGHT_THEN_CALL), {"stream": stream})
+        assert "I should" not in r.text and "Reading." in r.text
+
+
+def test_openai_reasoning_gets_its_own_field(tmp_path):
+    path = "/v1/chat/completions"
+    r = _post(tmp_path, _FakeService(events=_THOUGHT_THEN_CALL), {}, path)
+    message = r.json()["choices"][0]["message"]
+    assert (message["content"], message["reasoning_content"]) == ("Reading.", "I should read it.")
+    r = _post(tmp_path, _FakeService(events=_THOUGHT_THEN_CALL), {"stream": True}, path)
+    assert '"delta": {"reasoning_content": "I should "}' in r.text
+
+
+def test_thinking_blocks_come_back_as_reasoning_not_prose():
+    # The template has to render the turn as it was generated, or the cached prefix ends at the
+    # first tool call.
+    msgs = anthropic_to_openai_messages(None, [
+        {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "I should read it.", "signature": ""},
+            {"type": "tool_use", "id": "c1", "name": "Read", "input": {"p": 1}},
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "c1", "content": "8473"}]},
+    ])
+    assert msgs[0]["reasoning_content"] == "I should read it."
+    assert msgs[0]["content"] == "" and msgs[0]["tool_calls"]
+
+
+def _effort_param(tmp_path, effort, efforts):
+    svc = _FakeService(efforts=efforts)
+    assert _post(tmp_path, svc, {"output_config": {"effort": effort}}).status_code == 200
+    params = svc.seen["params"]
+    assert "chat_template_overrides" not in params  # the effort saved for this model has to win
+    return params.get("chat_template_kwargs")
+
+
+def test_fb20261228e_claude_codes_effort_setting_reaches_the_model(tmp_path):
+    # /effort arrives as ``output_config.effort``; it was ignored, so every level behaved alike.
+    assert _effort_param(tmp_path, "low", _QWEN38) == {"reasoning_effort": "low"}
+    # Not on this ladder, and Qwen3.8's template raises on it: the next level below is used.
+    assert _effort_param(tmp_path, "high", _QWEN38) == {"reasoning_effort": "medium"}
+    assert _effort_param(tmp_path, "max", _QWEN38) == {"reasoning_effort": "xhigh"}
+    assert _effort_param(tmp_path, "high", []) is None
+    # Sent on every request, so forwarding a guess to a backend that can't validate it could
+    # fail them all.
+    assert _effort_param(tmp_path, "high", None) is None
+
+
+class _UnloadableService(_FakeService):
+    async def count_tokens(self, messages, model, tools=None):
+        raise ModelLoadError("Installed mlx-vlm is 0.3.9, too old")
+
+    def stream_chat(self, messages, model, tools=None, **params):
+        async def gen():
+            raise ModelLoadError("Installed mlx-vlm is 0.3.9, too old")
+            yield
+
+        return gen()
+
+
+def test_a_model_that_can_never_load_is_a_client_error(tmp_path):
+    # Claude Code retries a 5xx: this message took it 2 min 22 s to show.
+    for stream in (False, True):
+        r = _post(tmp_path, _UnloadableService(), {"stream": stream})
+        assert r.status_code == 400
+        _assert_anthropic_error(r.json(), "invalid_request_error")
+        assert "too old" in r.json()["error"]["message"]

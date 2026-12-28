@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .reasoning import prompt_opens_think
 from .tool_parsing import HARMONY_CHANNEL, harmony_fields
 
 log = logging.getLogger("assistant")
@@ -220,7 +221,13 @@ def _estimate_model_bytes(path: Path) -> int:
 _WORKING_MEMORY_FACTOR = 1.2
 
 
-class ModelAdmissionError(RuntimeError):
+class ModelLoadError(RuntimeError):
+    """This model can't be served as things stand, and asking again won't change that: the
+    architecture is too new for the installed package, the checkpoint has no chat template, or it
+    doesn't fit. ``/v1/messages`` answers these with a 400, because Claude Code retries a 5xx."""
+
+
+class ModelAdmissionError(ModelLoadError):
     """A model can't be admitted under the configured memory ceiling. Raised *before* the load so
     a too-big model fails with a clear message (surfaced as a chat error / a 502 on /models load)
     instead of letting MLX OOM-crash the whole backend."""
@@ -279,6 +286,8 @@ def _messages_for_template(messages: list[dict], harmony: bool = False) -> list[
                 m = {**m, "content": tm.group(2).strip()}
                 if tm.group(1).strip():
                     m["thinking"] = tm.group(1).strip()
+            elif harmony and m.get("reasoning_content"):  # an API client's own reasoning field
+                m = {**m, "thinking": m["reasoning_content"]}
             elif (split := _split_preopened_think(m["content"])) is not None:
                 # ``reasoning_content`` is the field Qwen3.x's template reads, and it is the
                 # template's own decision whether to replay it — which is the point: reasoning
@@ -330,10 +339,19 @@ def _render_prompt(
     try:
         return _apply_template(templater, messages, tools, extra)
     except Exception as original:
+        # Claude Code puts a system message after the first user turn of every conversation, and
+        # Qwen3.x takes one only at the start. Moving it into a user turn is enough for a template
+        # that does have tool slots; the full rewrite below would flatten every tool call and
+        # result to prose, and hoisting a late message would change the head of a cached prompt.
+        folded = _fold_late_system(messages)
+        if folded != messages:
+            try:
+                return _apply_template(templater, folded, tools, extra)
+            except Exception:
+                pass
         # A strict chat template rejected Claude Code's message shape — Mixtral demands strict
-        # user/assistant alternation ("roles must alternate"), Qwen3.x demands the system message
-        # come first ("System message must be at the beginning"). Both fire from inside jinja as a
-        # TemplateError, not a TypeError, so the tools-kwarg fallback below never caught them and the
+        # user/assistant alternation ("roles must alternate"). It fires from inside jinja as a
+        # TemplateError, not a TypeError, so the tools-kwarg fallback below never caught it and the
         # panel member was silently skipped. Normalise to the strict common denominator and retry
         # ONCE. Models whose template accepted the original never reach here, so they keep their exact
         # (tool-aware) message shape — only the already-failing path pays for the rewrite.
@@ -361,6 +379,20 @@ def _apply_template(templater, messages: list[dict], tools, extra: dict) -> str:
         if "tools" not in str(exc):  # not the "template doesn't accept tools" case — surface it
             raise
         return templater(messages, add_generation_prompt=True, tokenize=False, **extra)
+
+
+def _fold_late_system(messages: list[dict]) -> list[dict]:
+    """Every system message after the first position as a user turn, where it stands, in the tag
+    Claude Code itself uses for system text inside a user turn."""
+    out = messages[:1]
+    for m in messages[1:]:
+        if m.get("role") == "system":
+            text = m.get("content") or ""
+            if not text.lstrip().startswith("<system-reminder>"):
+                text = f"<system-reminder>\n{text}\n</system-reminder>"
+            m = {"role": "user", "content": text}
+        out.append(m)
+    return out
 
 
 def _normalize_message_shape(messages: list[dict]) -> list[dict]:
@@ -532,6 +564,13 @@ _CACHE_SLOTS = 4
 _CACHE_TOKEN_BUDGET = 256_000
 
 
+def ids_open_think(tokenizer: object, ids: list[int]) -> bool:
+    try:
+        return prompt_opens_think(tokenizer.decode(ids[-8:]))
+    except Exception:  # reasoning is then shown as text, which must not cost the reply
+        return False
+
+
 class MlxEngine:
     """A loaded mlx-lm model + tokenizer that streams text for one chat turn."""
 
@@ -655,6 +694,8 @@ class MlxEngine:
         if usage_out is not None:
             # Full prompt count regardless of cache reuse — it's the context size Claude Code tracks.
             usage_out["input_tokens"] = len(full_ids)
+            if ids_open_think(self._tokenizer, full_ids):
+                usage_out["think_open"] = True
 
         suffix, cache = self._prefill_plan(full_ids)
         generated: list[int] = []
@@ -844,6 +885,8 @@ class VlmChatEngine:
         from mlx_vlm import stream_generate
 
         prompt = _render_prompt(self._templater(), messages, tools, chat_template_kwargs)
+        if usage_out is not None and prompt_opens_think(prompt):
+            usage_out["think_open"] = True
         kwargs = dict(self._generate_kwargs())
         if self._apc is not None:
             # No tenant: the namespace only exists to keep conversations apart, and keeping
@@ -943,7 +986,7 @@ def _load_speculative(path: Path, draft_path: Path) -> SpeculativeVlmEngine:
             validate_drafter_compatibility,
         )
     except ImportError as exc:  # an mlx-vlm too old to know drafters
-        raise RuntimeError(
+        raise ModelLoadError(
             "speculative decoding needs mlx-vlm with drafter support — update mlx-vlm "
             "in Settings ▸ Managed tools, or clear this model's draft setting."
         ) from exc
@@ -953,29 +996,34 @@ def _load_speculative(path: Path, draft_path: Path) -> SpeculativeVlmEngine:
     return SpeculativeVlmEngine(engine._model, engine._processor, draft_model, draft_kind)
 
 
+def _package_too_old(exc: Exception, package: str) -> ModelLoadError | None:
+    """mlx-lm and mlx-vlm both raise a bare ``ValueError("Model type <x> not supported.")`` when
+    the installed version predates a model's architecture (e.g. qwen3_5). The checkpoint is fine,
+    so the message names the version and points to the in-app updater (N11)."""
+    msg = str(exc)
+    if "not supported" not in msg.lower() or "model type" not in msg.lower():
+        return None
+    from importlib import metadata
+
+    try:
+        installed = metadata.version(package)
+    except Exception:
+        installed = "unknown"
+    return ModelLoadError(
+        f"{msg.rstrip('.')}. Installed {package} is {installed}, too old for this "
+        "model's architecture — update it in Settings ▸ Managed tools (更新套件), "
+        "then restart the backend."
+    )
+
+
 def _load_llm(path: Path) -> MlxEngine:
     from mlx_lm import load
 
     try:
         model, tokenizer = load(str(path))
     except Exception as exc:
-        # mlx-lm raises a bare ``ValueError("Model type <x> not supported.")`` when the
-        # installed mlx-lm predates a model's architecture (e.g. qwen3_5 / qwen3_6). The
-        # checkpoint is fine — the venv's mlx-lm is just too old. Re-raise with the version
-        # and a pointer to the in-app updater instead of a cryptic message (N11).
-        msg = str(exc)
-        if "not supported" in msg.lower() and "model type" in msg.lower():
-            from importlib import metadata
-
-            try:
-                installed = metadata.version("mlx-lm")
-            except Exception:
-                installed = "unknown"
-            raise RuntimeError(
-                f"{msg.rstrip('.')}. Installed mlx-lm is {installed}, too old for this "
-                "model's architecture — update it in Settings ▸ Managed tools (更新套件), "
-                "then restart the backend."
-            ) from exc
+        if too_old := _package_too_old(exc, "mlx-lm"):
+            raise too_old from exc
         raise
     # Harmony (gpt-oss) hands control back to the runtime at <|call|>, but neither the
     # checkpoint's generation_config (eos = <|return|>/<|endoftext|> only) nor mlx-lm
@@ -998,13 +1046,15 @@ def _load_vlm(path: Path) -> VlmChatEngine:
     try:
         from mlx_vlm import load
     except ImportError as exc:  # vlm models need the optional extra
-        raise RuntimeError(
+        raise ModelLoadError(
             'this is a vision-language model; install mlx-vlm to chat with it: '
             'uv pip install -e ".[vlm]"'
         ) from exc
     try:
         model, processor = load(str(path))
     except Exception as exc:
+        if too_old := _package_too_old(exc, "mlx-vlm"):
+            raise too_old from exc
         # mlx-vlm loads weights strictly: a checkpoint whose architecture doesn't match
         # mlx-vlm's class for its model_type raises a ValueError that lists EVERY mismatched
         # weight — hundreds of names (e.g. Lance-3B-Video, a custom "omni" understand+generate
@@ -1015,7 +1065,7 @@ def _load_vlm(path: Path) -> VlmChatEngine:
         head = next((ln.strip() for ln in str(exc).splitlines() if ln.strip()), "") or type(
             exc
         ).__name__
-        raise RuntimeError(
+        raise ModelLoadError(
             f"this vision-language model failed to load — its checkpoint doesn't match "
             f"mlx-vlm's architecture ({head}). It's likely a custom or unsupported variant; "
             f"pick a standard chat model instead."
@@ -1030,7 +1080,7 @@ def _load_vlm(path: Path) -> VlmChatEngine:
         getattr(processor, "tokenizer", None), "chat_template", None
     )
     if not template:
-        raise RuntimeError(
+        raise ModelLoadError(
             "this model's checkpoint ships no chat template (likely an incomplete "
             "conversion) — chat would silently render as untemplated text and the "
             "model rambles instead of answering. Re-download it or pick another "

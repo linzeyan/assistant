@@ -67,13 +67,20 @@ async def chat_completions(request: Request):
 
     if not body.get("stream"):
         text_parts: list[str] = []
+        thoughts: list[str] = []
         calls: list[dict] = []
-        async for ev in service.stream_chat(messages, model, tools=tools, **params):
+        async for ev in service.stream_chat(
+            messages, model, tools=tools, split_reasoning=True, **params
+        ):
             if ev["type"] == "text":
                 text_parts.append(ev["content"])
+            elif ev["type"] == "reasoning":
+                thoughts.append(ev["content"])
             elif ev["type"] == "tool_calls":
                 calls.extend(ev["tool_calls"])
         message: dict = {"role": "assistant", "content": "".join(text_parts) or None}
+        if thoughts:
+            message["reasoning_content"] = "".join(thoughts).strip()
         if calls:
             message["tool_calls"] = _oa_tool_calls(calls)
         return {
@@ -100,9 +107,13 @@ async def chat_completions(request: Request):
         yield chunk({"role": "assistant"})
         finish = "stop"
         try:
-            async for ev in service.stream_chat(messages, model, tools=tools, **params):
+            async for ev in service.stream_chat(
+                messages, model, tools=tools, split_reasoning=True, **params
+            ):
                 if ev["type"] == "text":
                     yield chunk({"content": ev["content"]})
+                elif ev["type"] == "reasoning":
+                    yield chunk({"reasoning_content": ev["content"]})
                 elif ev["type"] == "tool_calls":
                     finish = "tool_calls"
                     tcs = _oa_tool_calls(ev["tool_calls"])

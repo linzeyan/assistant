@@ -169,6 +169,15 @@ def test_classify_kind_image_via_pipeline_class(tmp_path):
     assert classify_kind(d) == "image"
 
 
+def test_classify_kind_any_diffusers_pipeline_is_not_a_chat_model(tmp_path):
+    # Z-Image-Turbo's class matched no marker, so it was listed as an "llm": the smallest one on
+    # disk, which made it the default chat model, and one no engine can load (the N27 class).
+    d = tmp_path / "Z-Image-Turbo-bf16"
+    d.mkdir()
+    (d / "model_index.json").write_text(json.dumps({"_class_name": "ZImagePipeline"}))
+    assert classify_kind(d) == "image"
+
+
 def test_classify_kind_qwen_image_via_arch(tmp_path):
     d = tmp_path / "qi"
     d.mkdir()

@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import logging
 
+from assistant.models.chat_template import closest_effort
+
 log = logging.getLogger("assistant")
 
 _CHATTABLE = ("llm", "vlm")
@@ -98,6 +100,9 @@ def anthropic_to_openai_messages(system, messages: list[dict]) -> list[dict]:
 
     - ``system`` (str or list of text blocks) → a leading ``{"role": "system"}`` message.
     - assistant ``tool_use`` blocks → an assistant message carrying OpenAI ``tool_calls``.
+    - assistant ``thinking`` blocks → ``reasoning_content``, the field chat templates read. The
+      reply was generated behind that reasoning, so leaving it out would end the cached prefix
+      at the first tool call.
     - user ``tool_result`` blocks → ``{"role": "tool", ...}`` messages so the model sees the
       tool output (the linkage id is preserved for the client; the model just needs the content).
     - everything else collapses to text.
@@ -118,12 +123,15 @@ def anthropic_to_openai_messages(system, messages: list[dict]) -> list[dict]:
         tool_calls = []
         tool_results = []  # emitted as separate role:tool messages (OpenAI shape)
         text_parts = []
+        thoughts = []
         for block in content:
             if not isinstance(block, dict):
                 continue
             btype = block.get("type")
             if btype == "text":
                 text_parts.append(block.get("text", ""))
+            elif btype == "thinking" and role == "assistant":
+                thoughts.append(block.get("thinking", ""))
             elif btype == "tool_use":
                 tool_calls.append({
                     "id": block.get("id", ""),
@@ -140,10 +148,12 @@ def anthropic_to_openai_messages(system, messages: list[dict]) -> list[dict]:
                     "content": _text_of(block.get("content", "")),
                 })
             # image blocks are dropped: the raw passthrough targets text models.
+        reasoning = {"reasoning_content": "".join(thoughts)} if any(thoughts) else {}
         if tool_calls:
             out.append({
                 "role": "assistant",
                 "content": "".join(text_parts),
+                **reasoning,
                 "tool_calls": tool_calls,
             })
             out.extend(tool_results)
@@ -152,8 +162,8 @@ def anthropic_to_openai_messages(system, messages: list[dict]) -> list[dict]:
             # text in this same turn — the OpenAI/chat-template ordering. Emitting the user's text
             # before its role:tool answers breaks strict templates (the N72 failure class).
             out.extend(tool_results)
-            if text_parts:
-                out.append({"role": role, "content": "".join(text_parts)})
+            if text_parts or reasoning:
+                out.append({"role": role, "content": "".join(text_parts), **reasoning})
     return out
 
 
@@ -232,3 +242,18 @@ async def reasoning_overrides(service, model: str, body: dict) -> dict:
     elif values:
         out["reasoning_effort"] = _bucket_budget(budget, values)
     return out
+
+
+async def effort_default(service, model: str, body: dict) -> dict:
+    """Chat-template defaults from ``output_config.effort``, Claude Code's current effort field.
+
+    A default rather than an override: Claude Code sends its own ``high`` on every request, so as
+    an override it would always beat the effort the user saved for this model in the app. It is
+    dropped when the backend can't say which levels the template takes, because an unknown level
+    fails the render and this field is never absent."""
+    output = body.get("output_config")
+    wanted = output.get("effort") if isinstance(output, dict) else None
+    if not isinstance(wanted, str) or not wanted:
+        return {}
+    values = await _accepted_efforts(service, model)
+    return {"reasoning_effort": closest_effort(wanted, values)} if values else {}

@@ -612,6 +612,43 @@ async def test_client_disconnect_stops_engine_generation(tmp_path):
     assert eng.consumed < 1900
 
 
+class _PreopenedEngine:
+    """Qwen3.x: the prompt ends in ``<think>``, so the reply starts inside the block."""
+
+    def stream_text(self, messages, usage_out=None, **kwargs):
+        usage_out["think_open"] = True
+        yield "Port is in the file."
+        yield "\n</think>\n\n8473"
+        usage_out["output_tokens"] = 9
+
+
+async def _reply(tmp_path, **params):
+    _make_model(tmp_path, "qwen")
+    svc = MlxModelService(
+        models_dir=tmp_path, include_hf_cache=False, available_override=True,
+        pool=MlxEnginePool(max_loaded=2, loader=lambda path, _k=None: _PreopenedEngine()),
+    )
+    return [e async for e in svc.stream_chat([{"role": "user", "content": "hi"}], "qwen", **params)]
+
+
+async def test_split_reasoning_separates_a_block_the_prompt_opened(tmp_path):
+    events = await _reply(tmp_path, split_reasoning=True)
+    said = {k: "".join(e["content"] for e in events if e["type"] == k)
+            for k in ("reasoning", "text")}
+    assert said["reasoning"].strip() == "Port is in the file."
+    assert said["text"] == "8473"
+    assert events[-1] == {"type": "usage", "output_tokens": 9}
+
+
+async def test_the_apps_own_chat_stream_is_unchanged(tmp_path):
+    # The GUI and Telegram split the display convention themselves, and the agent loop forwards
+    # event types it doesn't know, so no marker may appear without ``split_reasoning``.
+    events = await _reply(tmp_path)
+    assert {e["type"] for e in events} == {"text", "usage"}
+    assert "</think>" in "".join(e["content"] for e in events if e["type"] == "text")
+    assert events[-1] == {"type": "usage", "output_tokens": 9}
+
+
 HARMONY_STEP = (
     "<|channel|>analysis<|message|>Need to search first.<|end|>"
     "<|start|>assistant<|channel|>commentary to=functions.web_search "

@@ -101,6 +101,14 @@ Model names are matched fuzzily against your local models (short id, basename, o
 substring — no `mlx-community/` prefix needed). OpenAI-style clients work too, via
 `GET /v1/models` + `POST /v1/chat/completions`.
 
+Claude Code doesn't know local model names and assumes a 1M-token context window, so a
+long session runs past the model's limit before it compacts. Set the model's real window,
+`max_position_embeddings` in its `config.json`:
+
+```sh
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=262144
+```
+
 Tip: pick a model that is good at tool calling (Coder/Instruct variants). The Models
 tab marks known weak-at-tools models with ⚠️.
 

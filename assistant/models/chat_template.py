@@ -19,7 +19,7 @@ import re
 
 # Weakest → strongest, so the picker reads in a sensible order no matter what order the template
 # happens to list its values in. Values outside this table keep their template order, after these.
-_EFFORT_RANK = ("minimal", "low", "medium", "high", "xhigh")
+_EFFORT_RANK = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 # The membership test a template validates the effort against, e.g. Qwen3.8's
 #   {%- if resolved_reasoning_effort not in ('xhigh', 'medium', 'low') %}
@@ -75,6 +75,16 @@ def _effort_values(text: str) -> list[str]:
     if not values:
         return list(_EFFORT_FALLBACK)
     return sorted(values, key=lambda v: (_EFFORT_RANK.index(v) if v in _EFFORT_RANK else len(_EFFORT_RANK)))
+
+
+def closest_effort(wanted: str, supported: list[str]) -> str:
+    """``wanted``, or the strongest supported level below it, or the weakest one there is.
+    ``supported`` runs weakest to strongest."""
+    if not supported or wanted in supported:
+        return wanted
+    limit = _EFFORT_RANK.index(wanted) if wanted in _EFFORT_RANK else 0
+    below = [e for e in supported if e in _EFFORT_RANK and _EFFORT_RANK.index(e) < limit]
+    return below[-1] if below else supported[0]
 
 
 def reasoning_support(model_dir: Path) -> dict:

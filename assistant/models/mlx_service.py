@@ -32,6 +32,7 @@ from assistant.model_traits import CHATTABLE_KINDS
 from .chat_template import reasoning_support
 from .mlx_discovery import DiscoveredModel, discover_models, is_mlx_loadable
 from .mlx_engine import MlxEnginePool, _estimate_model_bytes, _total_ram_bytes
+from .reasoning import THINK_OPEN, split_reasoning
 from .service import ModelService
 from .status import BackendState, BackendStatus
 from .tool_parsing import (
@@ -390,6 +391,8 @@ class MlxModelService(ModelService):
         # decode several requests at once (Claude Code subagent fan-out). Popped here so it
         # never reaches an engine's stream_text.
         concurrent = bool(params.pop("concurrent", False))
+        # Set by the /v1/* routes: reasoning comes as its own events instead of inside the text.
+        split = bool(params.pop("split_reasoning", False))
         # This turn's explicit template choices (the Chat header's Thinking/Effort menu). Kept in
         # their own param so they can land LAST: the per-model settings below deliberately beat the
         # caller's defaults, but a knob the user just flipped for this conversation must beat the
@@ -413,7 +416,10 @@ class MlxModelService(ModelService):
                 **(params.get("chat_template_kwargs") or {}),
                 **overrides,
             }
-        return self._stream(messages, model, tools, known, concurrent=concurrent, **params)
+        events = self._stream(
+            messages, model, tools, known, concurrent=concurrent, mark_think=split, **params
+        )
+        return split_reasoning(events) if split else events
 
     async def _stream(
         self,
@@ -422,6 +428,7 @@ class MlxModelService(ModelService):
         tools: list[dict] | None,
         known_names: set[str],
         concurrent: bool = False,
+        mark_think: bool = False,
         **params,
     ) -> AsyncIterator[dict]:
         entry = await self._entry_for(model)
@@ -508,6 +515,8 @@ class MlxModelService(ModelService):
                     raise payload
                 if kind == "end":
                     break
+                if usage.pop("think_open", False) and mark_think:
+                    yield THINK_OPEN
 
                 buffer += payload
                 if not first_char_seen:
@@ -574,6 +583,7 @@ class MlxModelService(ModelService):
             # else: a tool marker opened but yielded no valid call (truncated at max_tokens/EOS, or
             # malformed) — drop the raw markup instead of leaking a bare "<tool_call>" to the user
             # (the symptom the user saw). Tool syntax must never surface as text (cf. N3/N67).
+            usage.pop("think_open", None)
             if usage:  # engine reported token counts (empty for VLM / non-counting engines)
                 yield {"type": "usage", **usage}
         finally:

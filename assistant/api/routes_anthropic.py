@@ -18,11 +18,13 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from assistant.api.compat import (
     anthropic_to_openai_messages,
     anthropic_tools_to_openai,
+    effort_default,
     reasoning_overrides,
     resolve_model,
     sampling_params,
 )
 from assistant.api.sse import with_keepalive
+from assistant.models.mlx_engine import ModelLoadError
 
 router = APIRouter(tags=["anthropic-compat"])
 
@@ -41,6 +43,12 @@ def _err_body(err_type: str, message: str) -> dict:
 def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse(status_code=status,
                         content=_err_body(_ERR_TYPE.get(status, "api_error"), message))
+
+
+def _status_of(exc: Exception) -> int:
+    """Claude Code retries a 5xx nine times over several minutes before it shows the message, so a
+    model that is unknown, can't chat or can't be loaded has to be the client's error."""
+    return 400 if isinstance(exc, (ModelLoadError, ValueError)) else 500
 
 
 def _evt(event: str, data: dict) -> str:
@@ -71,20 +79,29 @@ async def messages(request: Request):
     overrides = await reasoning_overrides(service, model, body)
     if overrides:
         params["chat_template_overrides"] = overrides
+    if effort := await effort_default(service, model, body):
+        params["chat_template_kwargs"] = effort
+    # As on Anthropic's API, a thinking block only goes to a client that asked for thinking; for
+    # the others the reasoning is left out, never mixed into the answer.
+    thinking = body.get("thinking")
+    show_thinking = isinstance(thinking, dict) and thinking.get("type") in ("enabled", "adaptive")
     mid = f"msg_{uuid.uuid4().hex}"
 
     if not body.get("stream"):
         text_parts: list[str] = []
+        thoughts: list[str] = []
         calls: list[dict] = []
         usage = {"input_tokens": 0, "output_tokens": 0}
         try:
             # concurrent=True: subagent fan-out lands here, so requests on the same model may
             # decode together (native backend's batch lane; other backends ignore the flag).
             async for ev in service.stream_chat(
-                oa_messages, model, tools=tools, concurrent=True, **params
+                oa_messages, model, tools=tools, concurrent=True, split_reasoning=True, **params
             ):
                 if ev["type"] == "text":
                     text_parts.append(ev["content"])
+                elif ev["type"] == "reasoning":
+                    thoughts.append(ev["content"])
                 elif ev["type"] == "tool_calls":
                     calls.extend(ev["tool_calls"])
                 elif ev["type"] == "usage":
@@ -94,9 +111,12 @@ async def messages(request: Request):
                     }
         except Exception as exc:
             # Mirror the streaming path's error handling: a generation failure (model won't load,
-            # chat-template render, …) becomes a shaped api_error, not a bare FastAPI 500.
-            return _error(500, str(exc))
+            # chat-template render, …) becomes a shaped error, not a bare FastAPI 500.
+            return _error(_status_of(exc), str(exc))
         content: list[dict] = []
+        if show_thinking and thoughts:
+            content.append(
+                {"type": "thinking", "thinking": "".join(thoughts).strip(), "signature": ""})
         text = "".join(text_parts)
         if text:
             content.append({"type": "text", "text": text})
@@ -123,6 +143,8 @@ async def messages(request: Request):
     # (backend can't count) → 0, the prior behaviour.
     try:
         input_tokens = await service.count_tokens(oa_messages, model, tools=tools) or 0
+    except (ModelLoadError, ValueError) as exc:  # the generation would only fail the same way
+        return _error(_status_of(exc), str(exc))
     except Exception:
         input_tokens = 0
 
@@ -136,35 +158,42 @@ async def messages(request: Request):
             },
         })
         index = 0
-        text_open = False
+        open_block: str | None = None  # "thinking" or "text"
         stop_reason = "end_turn"
         output_tokens = 0
         try:
             async for ev in service.stream_chat(
-                oa_messages, model, tools=tools, concurrent=True, **params
+                oa_messages, model, tools=tools, concurrent=True, split_reasoning=True, **params
             ):
                 if ev["type"] == "usage":
                     output_tokens = ev.get("output_tokens", output_tokens)
                     continue
-                if ev["type"] == "text":
-                    if not ev["content"]:
+                if ev["type"] in ("text", "reasoning"):
+                    kind = "text" if ev["type"] == "text" else "thinking"
+                    if not ev["content"] or (kind == "thinking" and not show_thinking):
                         continue
-                    if not text_open:
+                    if open_block != kind:
+                        if open_block:
+                            yield _evt("content_block_stop",
+                                       {"type": "content_block_stop", "index": index})
+                            index += 1
+                        block = {"type": kind, kind: ""}
+                        if kind == "thinking":
+                            block["signature"] = ""
                         yield _evt("content_block_start", {
-                            "type": "content_block_start", "index": index,
-                            "content_block": {"type": "text", "text": ""},
+                            "type": "content_block_start", "index": index, "content_block": block,
                         })
-                        text_open = True
+                        open_block = kind
                     yield _evt("content_block_delta", {
                         "type": "content_block_delta", "index": index,
-                        "delta": {"type": "text_delta", "text": ev["content"]},
+                        "delta": {"type": f"{kind}_delta", kind: ev["content"]},
                     })
                 elif ev["type"] == "tool_calls":
                     stop_reason = "tool_use"
-                    if text_open:
+                    if open_block:
                         yield _evt("content_block_stop",
                                    {"type": "content_block_stop", "index": index})
-                        text_open = False
+                        open_block = None
                         index += 1
                     for c in ev["tool_calls"]:
                         yield _evt("content_block_start", {
@@ -187,9 +216,9 @@ async def messages(request: Request):
                                    {"type": "content_block_stop", "index": index})
                         index += 1
         except Exception as exc:
-            yield _evt("error", _err_body("api_error", str(exc)))
+            yield _evt("error", _err_body(_ERR_TYPE[_status_of(exc)], str(exc)))
             return
-        if text_open:
+        if open_block:
             yield _evt("content_block_stop", {"type": "content_block_stop", "index": index})
         yield _evt("message_delta", {
             "type": "message_delta",

@@ -39,6 +39,7 @@ from .mlx_engine import (
     _active_memory_bytes,
     _peak_memory_bytes,
     _reset_peak_memory,
+    ids_open_think,
 )
 
 log = logging.getLogger(__name__)
@@ -273,6 +274,8 @@ class BatchLane:
         eng = self._engine
         full_ids = eng.encode_prompt(req.messages, req.tools, req.template_kwargs)
         req.usage["input_tokens"] = len(full_ids)
+        if ids_open_think(eng._tokenizer, full_ids):
+            req.usage["think_open"] = True
         suffix, cache = self._store.take(full_ids)
         prefix = full_ids[: len(full_ids) - len(suffix)]
         # ``all_tokens`` tells the generator which tokens the passed cache already holds, so

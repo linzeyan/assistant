@@ -13,7 +13,8 @@ Modes 1–3 are read straight from the trace (``outcome`` + steps). **Mode 4 is 
 auto-classified**: deciding the model "ignored" a good tool result requires judging answer quality,
 which a trace can't tell us — an ``answered`` turn that did call a tool is counted as ``success``
 here and flagged for human / LLM-judge review. Reporting a fake mode-4 number would be worse than
-admitting we can't see it.
+admitting we can't see it. ``assistant.eval.claude_code`` can see it, because its tasks have an end
+state to check, and reports it as ``wrong``.
 
 This module is pure — it consumes trace dicts (the shape of ``TurnTrace.to_dict`` / the
 ``GET /turns/{id}`` body). The live driver that produces those traces by exercising a running
@@ -34,13 +35,16 @@ RECOVERED = "recovered"
 NO_CALL = "no_call"  # death mode 1
 PARSE_MISS = "parse_miss"  # death mode 2
 TOOL_ERROR = "tool_error"  # death mode 3
+WRONG = "wrong"  # death mode 4, only set by a harness that can check the end state (claude_code)
 CRASH = "crash"  # turn died mid-loop (e.g. chat-template render TypeError) — a mode-3 upstream variant
 MAX_ITERS = "max_iters"  # loop control: ran out of tool steps
 TIMEOUT = "timeout"  # loop control: exceeded the per-turn wall-clock budget (B1)
 THRASH = "thrash"  # loop control: repeated an identical tool call with no progress (B2)
 
 # Order is the report's display order: delivered first, then the four death modes, then loop control.
-BUCKETS = (SUCCESS, RECOVERED, NO_CALL, PARSE_MISS, TOOL_ERROR, CRASH, MAX_ITERS, TIMEOUT, THRASH)
+BUCKETS = (
+    SUCCESS, RECOVERED, NO_CALL, PARSE_MISS, TOOL_ERROR, WRONG, CRASH, MAX_ITERS, TIMEOUT, THRASH,
+)
 # Buckets that mean the turn delivered an answer with a tool in the loop.
 DELIVERED = (SUCCESS, RECOVERED)
 
@@ -50,6 +54,7 @@ LABELS = {
     NO_CALL: "mode 1 · no tool call emitted",
     PARSE_MISS: "mode 2 · emitted but parser missed it",
     TOOL_ERROR: "mode 3 · tool backend failed",
+    WRONG: "mode 4 · answered, but the result is wrong",
     CRASH: "mode 3* · turn crashed mid-loop",
     MAX_ITERS: "loop · hit the tool-step ceiling",
     TIMEOUT: "loop · hit the turn time limit",
@@ -170,12 +175,12 @@ _TRANSITION_ORDER = (
 
 def _delivered_by_prompt(rows: list[dict], *, expects_tool: bool) -> dict[str, tuple[int, int]]:
     """prompt text -> (delivered, total) over capture rows (which carry the same outcome/steps
-    fields ``classify_turn`` reads)."""
+    fields ``classify_turn`` reads, or a ``bucket`` when the harness already judged the run)."""
     stats: dict[str, tuple[int, int]] = {}
     for row in rows:
         prompt = row.get("user_text") or "(unknown prompt)"
         d, t = stats.get(prompt, (0, 0))
-        bucket = classify_turn(row, expects_tool=expects_tool)
+        bucket = row.get("bucket") or classify_turn(row, expects_tool=expects_tool)
         stats[prompt] = (d + (1 if bucket in DELIVERED else 0), t + 1)
     return stats
 

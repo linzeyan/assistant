@@ -24,6 +24,7 @@ from anthropic.types import ModelInfo as ApiModel
 
 from assistant.config import ANTHROPIC_EFFORTS
 
+from .chat_template import closest_effort
 from .per_model_store import PerModelStore
 from .service import ModelService
 from .status import BackendState, BackendStatus
@@ -160,15 +161,6 @@ def _supported_efforts(model: ApiModel) -> list[str]:
     return [e for e in ANTHROPIC_EFFORTS if (s := getattr(levels, e)) and s.supported]
 
 
-def _closest_effort(wanted: str, supported: list[str]) -> str:
-    """``wanted``, or the strongest supported level below it."""
-    if not supported or wanted in supported:
-        return wanted
-    limit = ANTHROPIC_EFFORTS.index(wanted) if wanted in ANTHROPIC_EFFORTS else 0
-    below = [e for e in supported if ANTHROPIC_EFFORTS.index(e) < limit]
-    return below[-1] if below else supported[0]
-
-
 class AnthropicModelService(ModelService):
     def __init__(
         self,
@@ -264,7 +256,7 @@ class AnthropicModelService(ModelService):
     ) -> AsyncIterator[dict]:
         info = await self._describe(model)
         if info is not None:
-            effort = _closest_effort(effort, _supported_efforts(info))
+            effort = closest_effort(effort, _supported_efforts(info))
         system, msgs = to_anthropic_messages(messages)
         kwargs: dict = {
             "model": model,
