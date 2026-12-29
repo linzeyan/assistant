@@ -108,7 +108,8 @@ cd drive
 
 裡面有 driver、anchor 預檢、brief 範本、一支證明新測試在你弄壞程式時真的會失敗的腳本——更有用的是實測出來、
 讓本機模型做這件事做得可靠的規則：brief 裡要寫什麼、為什麼 `--thinking off` 才是關鍵設定，以及一輪
-看起來有進展、其實走錯的三種情況。見 **[drive/README.md](drive/README.md)**。
+看起來有進展、其實走錯的三種情況。`run-claude.sh` 改用 Anthropic API 上的 Claude，在 macOS 沙箱裡跑，並設花費上限。
+見 **[drive/README.md](drive/README.md)**。
 
 ---
 

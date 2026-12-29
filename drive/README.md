@@ -38,6 +38,8 @@ Files here:
 | `check-anchors.py` | counts each brief anchor in its file — the pre-flight that catches the commonest brief defect |
 | `brief-template.md` | the brief skeleton, with every load-bearing rule already in it |
 | `teeth-template.sh` | breaks the implementation on purpose to prove a new test actually fails |
+| `run-claude.sh` | drives a brief with Claude instead of a local model: its own backend, a macOS sandbox, a spending limit |
+| `api-spend.py` | adds up what the Anthropic backend spent, from its logs |
 
 ---
 
@@ -260,6 +262,38 @@ stays in the prompt for the rest of the turn, and the tail is re-prefilled each
 pass.
 
 Give each track its own worktree, its own `--label`, and its own `--session-file`.
+
+---
+
+## Driving Claude instead of a local model
+
+Most of the rules above exist because a small model cannot be trusted to decide anything. A
+Claude model can be given the goal, the limits and the definition of done, and left to work out
+the steps. What it needs instead is containment, because it will run whatever commands it finds
+useful, for hours:
+
+```sh
+git -C ~/git/project worktree add --detach ../wt-task
+ASSISTANT_ANTHROPIC_API_KEY=... BUDGET=20 ./run-claude.sh ~/git/wt-task brief.md task
+```
+
+`run-claude.sh` starts a second backend on its own port with its own config, sessions and logs, so
+the one you use is not touched. The backend and every command it runs sit in a macOS sandbox:
+writes work only in the workspace, its git directory, tool caches and temp dirs, and credential
+files cannot be read. Commit, push, tag, stash, reset and sudo are refused. The agent's shell does
+not see the API key or the rest of your environment.
+
+It does not limit the network, and a command that talks to Docker can write wherever Docker can.
+
+- **Money.** `BUDGET` is checked before a turn, not during one: a turn of 100 calls on Opus costs
+  a few dollars, and the last one can go past the limit. `api-spend.py` prints the total so far.
+- **A turn ends at 100 tool calls.** Run the next brief under the same SESSION name to go on; the
+  conversation is kept.
+- **Limits belong in `PREFACE`**, sent once at the start of a session: where to write, what not to
+  touch, what the report must contain.
+- The rule that does not change is the last one: re-run the gates and read the diff yourself.
+
+`./run-claude.sh` without arguments prints every setting.
 
 ---
 

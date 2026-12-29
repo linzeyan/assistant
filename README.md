@@ -130,7 +130,9 @@ It ships the driver, an anchor pre-flight, a brief template, a script for provin
 a new test actually fails when you break the code — and, more usefully, the
 measured rules that make local models reliable at this: what to put in a brief,
 why `--thinking off` is the setting that matters, and the three ways a turn goes
-wrong while still looking like progress. See **[drive/README.md](drive/README.md)**.
+wrong while still looking like progress. `run-claude.sh` drives Claude over the
+Anthropic API instead, in a macOS sandbox and under a spending limit. See
+**[drive/README.md](drive/README.md)**.
 
 ---
 
