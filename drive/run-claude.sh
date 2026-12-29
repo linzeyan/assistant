@@ -67,6 +67,13 @@ IFS=: read -ra extra <<<"${WRITE_PATHS:-}"
   printf ')\n'
 } >"$STATE/sandbox.sb"
 
+# Xcode wraps Swift macro plugins and script phases in sandboxes of their own, and macOS cannot nest
+# them, so inside this one every build with a macro fails. This profile holds them instead.
+cat >"$STATE/xcode.xcconfig" <<'XCCONFIG'
+OTHER_SWIFT_FLAGS = $(inherited) -disable-sandbox
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+XCCONFIG
+
 rule() { printf "\n[[approval_rules]]\naction = '%s'\nresource = '%s'\ndecision = '%s'\n" "$1" "$2" "$3"; }
 {
   cat <<TOML
@@ -100,6 +107,7 @@ run=$STATE/logs/$stamp-$LABEL
     esac
   done
   export XDG_CONFIG_HOME="$STATE/cfg" XDG_DATA_HOME="$STATE/data" PYTHONPATH="$REPO" PYTHONDONTWRITEBYTECODE=1
+  export XCODE_XCCONFIG_FILE="$STATE/xcode.xcconfig"
   exec sandbox-exec -f "$STATE/sandbox.sb" "$PY" -c 'from assistant.main import run; run()'
 ) >"$run-server.log" 2>&1 &
 server=$!

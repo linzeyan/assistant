@@ -283,6 +283,9 @@ writes work only in the workspace, its git directory, tool caches and temp dirs,
 files cannot be read. Commit, push, tag, stash, reset and sudo are refused. The agent's shell does
 not see the API key or the rest of your environment.
 
+`xcodebuild` works inside: Swift's own macro sandbox cannot run in another one, so the script turns
+it off through `XCODE_XCCONFIG_FILE`. For SwiftPM pass `--disable-sandbox`.
+
 It does not limit the network, and a command that talks to Docker can write wherever Docker can.
 
 - **Money.** `BUDGET` is checked before a turn, not during one: a turn of 100 calls on Opus costs
