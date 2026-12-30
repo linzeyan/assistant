@@ -863,14 +863,11 @@ class AgentLoop:
         if root is None:
             return
         pre_bytes = state.get("pre_bytes", {})
-        for rel, code in dirty_paths(root).items():
-            abspath = str(root / rel)
-            if abspath in snapshots:
-                continue  # write/edit already captured this file
-            if rel in pre_bytes:
-                snapshots[abspath] = pre_bytes[rel]
-            else:
-                snapshots[abspath] = None if code == "??" else head_bytes(root, rel)
+        # write/edit already captured the files that are in snapshots
+        dirty = {r: c for r, c in dirty_paths(root).items() if str(root / r) not in snapshots}
+        head = head_bytes(root, [r for r, c in dirty.items() if c != "??" and r not in pre_bytes])
+        for rel in dirty:
+            snapshots[str(root / rel)] = pre_bytes[rel] if rel in pre_bytes else head.get(rel)
 
     def _turn_diff_event(
         self, snapshots: dict[str, Snapshot], ctx: ToolContext

@@ -34,10 +34,27 @@ def test_dirty_paths_lists_modified_and_untracked(tmp_path):
 
 
 def test_head_bytes_returns_committed_or_none(tmp_path):
-    _init_repo(tmp_path)
-    root = repo_root(tmp_path)
-    assert head_bytes(root, "a.txt") == b"hello\n"  # committed content
-    assert head_bytes(root, "never.txt") is None  # not tracked
+    root = tmp_path.resolve()
+    _init_repo(root)
+    committed = {
+        "with space.txt": b"", "資料夾/檔案 測試.txt": b"\x00\n5 blob 5\n", "two\nlines.txt": b"no end",
+        "tab\there": b"\n", "same.txt": b"hello\n",
+    }
+    for name, content in committed.items():
+        (root / name).parent.mkdir(exist_ok=True)
+        (root / name).write_bytes(content)
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-qm", "more"], check=True)
+    (root / "a.txt").write_text("not committed\n")
+    absent = ["never.txt", "資料夾", "two"]
+    assert head_bytes(root, ["a.txt", *committed, *absent]) == {
+        "a.txt": b"hello\n", **committed, **dict.fromkeys(absent),
+    }
+
+
+def test_head_bytes_are_none_before_the_first_commit(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    assert head_bytes(tmp_path, ["a.txt"]) == {"a.txt": None}
 
 
 async def _shell_turn(repo, command):
@@ -102,3 +119,29 @@ async def test_a_big_untracked_folder_is_compared_without_holding_it_in_memory(
     assert {f["path"]: f["status"] for f in event["files"]} == {
         "data/00.txt": "added", "data/9.txt": "modified",
     }
+
+
+async def test_fb20261230a_a_command_that_edits_many_files_does_not_start_git_for_each(
+    tmp_path, monkeypatch
+):
+    # A formatter over a repo of 20,000 files kept the turn open for 68 s after the command was
+    # done: one git process per file. The number of processes must not follow the number of files.
+    repo = tmp_path.resolve()
+    _init_repo(repo)
+    for i in range(60):
+        (repo / f"檔案 {i}.txt").write_text(f"{i}\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "many"], check=True)
+    started = []
+    popen = subprocess.Popen.__init__
+
+    def counted(self, args, *a, **k):
+        started.append(args)
+        popen(self, args, *a, **k)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", counted)
+    event = await _shell_turn(repo, "for f in 檔案*; do echo edit >> \"$f\"; done")
+    assert event is not None
+    assert len(event["files"]) == 60
+    assert all((f["status"], f["additions"]) == ("modified", 1) for f in event["files"])
+    assert len([args for args in started if args[0] == "git"]) < 10

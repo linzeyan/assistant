@@ -18,6 +18,7 @@ config defines filter or diff drivers is not snapshotted at all.
 
 from __future__ import annotations
 
+import selectors
 import subprocess
 from pathlib import Path
 
@@ -72,10 +73,36 @@ def dirty_paths(root: Path) -> dict[str, str]:
     return out
 
 
-def head_bytes(root: Path, relpath: str) -> bytes | None:
-    """The committed (HEAD) bytes of a path, or None if it isn't tracked there."""
+def head_bytes(root: Path, relpaths: list[str]) -> dict[str, bytes | None]:
+    """The committed (HEAD) bytes of each path, or None if it isn't tracked there."""
+    out: dict[str, bytes | None] = dict.fromkeys(relpaths)
+    if not out:
+        return out
     try:
-        r = _git(root, "cat-file", "blob", f"HEAD:{relpath}", text=False)
+        tree = _git(root, "ls-tree", "-r", "-z", "HEAD", text=False).stdout.decode("utf-8", "replace")
+        blobs = {}
+        for entry in tree.split("\0"):
+            info, _, path = entry.partition("\t")
+            if path in out and info.split()[1] == "blob":
+                blobs[path] = info.split()[2]
+        with (
+            subprocess.Popen(
+                ["git", "-c", "core.fsmonitor=false", "-C", str(root), "cat-file", "--batch"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            ) as git,
+            selectors.DefaultSelector() as answered,
+        ):
+            answered.register(git.stdout, selectors.EVENT_READ)
+            for path, blob in blobs.items():
+                git.stdin.write(f"{blob}\n".encode())
+                git.stdin.flush()
+                if not answered.select(_TIMEOUT):
+                    git.kill()
+                    break
+                header = git.stdout.readline().split()  # "<id> blob <size>" or "<id> missing"
+                if len(header) == 3:
+                    out[path] = git.stdout.read(int(header[2]))
+                    git.stdout.read(1)
     except (OSError, subprocess.SubprocessError):
-        return None
-    return r.stdout if r.returncode == 0 else None
+        pass
+    return out

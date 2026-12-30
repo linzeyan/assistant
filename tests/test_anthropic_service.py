@@ -8,8 +8,13 @@ Skipped when the [anthropic] extra isn't installed.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
+import httpx
 import pytest
+from fastapi import FastAPI
+
+from assistant.api import routes_status
 
 anthropic = pytest.importorskip("anthropic")
 httpx2 = pytest.importorskip("httpx2")
@@ -330,3 +335,49 @@ async def test_saved_per_model_max_tokens_wins(tmp_path):
                        per_model=store)
     await _collect(service, max_tokens=64_000)
     assert seen[0]["max_tokens"] == 2000
+
+
+async def test_fb20261230c_the_status_page_works_with_the_anthropic_backend():
+    # GET /status answered 500, so the app showed its backend as down.
+    app = FastAPI()
+    app.include_router(routes_status.router)
+    app.state.settings = SimpleNamespace(model_backend="anthropic")
+    app.state.model_service = AnthropicModelService(
+        anthropic.AsyncAnthropic(
+            api_key="k",
+            max_retries=0,
+            http_client=anthropic.DefaultAsyncHttpxClient(
+                transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json={"data": []}))
+            ),
+        ),
+        effort="high",
+        context_cap=200_000,
+    )
+    await app.state.model_service.start()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://t") as client:
+        answer = await client.get("/status")
+    assert answer.status_code == 200
+    assert answer.json()["omlx"]["state"] == "connected"
+    assert answer.json()["omlx"]["reachable"] is True
+
+
+async def test_reachable_asks_again_only_after_a_failure_and_never_retries():
+    # The app asks GET /status every 5 s and restarts a backend that is slow to answer it.
+    answers = [500, 200]
+    asked = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        asked.append(request.url.path)
+        return httpx2.Response(answers[len(asked) - 1], json={"data": []})
+
+    service = AnthropicModelService(
+        anthropic.AsyncAnthropic(
+            api_key="k",
+            max_retries=8,
+            http_client=anthropic.DefaultAsyncHttpxClient(transport=httpx2.MockTransport(handler)),
+        ),
+        effort="high",
+        context_cap=200_000,
+    )
+    assert [await service.reachable() for _ in range(4)] == [False, True, True, True]
+    assert len(asked) == 2

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from assistant.models.reasoning import THINK_OPEN, prompt_opens_think, split_reasoning
@@ -72,3 +74,18 @@ async def test_closing_the_split_stream_closes_the_generation():
 def test_only_an_open_block_at_the_end_of_the_prompt_counts():
     assert prompt_opens_think("<|im_start|>assistant\n<think>\n")
     assert not prompt_opens_think("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+
+
+@pytest.mark.parametrize("before", ["", "<think>"])
+async def test_fb20261230b_a_run_of_line_breaks_does_not_freeze_the_backend(before):
+    # A model stuck on line breaks: every one of them scanned all the earlier ones, on the event
+    # loop, so 200,000 stopped every other client for 7 s.
+    t0 = time.perf_counter()
+    reasoning, text, _ = await _split(before, *["\n"] * 200_000, "a</think>b" if before else "ab")
+    assert time.perf_counter() - t0 < 1.0
+    assert (reasoning.strip(), text.strip()) == (("a", "b") if before else ("", "ab"))
+
+
+async def test_line_breaks_inside_a_thought_and_before_an_answer_are_kept():
+    assert await _split("<think>a", "\n", "", "\n", "b</think>") == ("a\n\nb", "", ["reasoning"] * 2)
+    assert (await _split("\n", " ", "answer", "\n", "\n", "end"))[1] == "\n answer\n\nend"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 
 import pytest
@@ -688,3 +689,15 @@ async def test_harmony_final_answer_emits_think_and_prose(tmp_path):
     texts = [e["content"] for e in events if e["type"] == "text"]
     assert texts == ["<think>Sum up.</think>\n\nPython 3.13.14 is the latest."]
     assert not [e for e in events if e["type"] == "tool_calls"]
+
+
+async def test_fb20261230b_a_reply_that_starts_with_many_line_breaks_does_not_freeze_the_backend(
+    tmp_path,
+):
+    _make_model(tmp_path, "m")
+    svc = _service(tmp_path, tokens=["\n"] * 200_000 + ["{", "}"])
+    t0 = time.perf_counter()
+    out = [ev async for ev in svc.stream_chat([{"role": "user", "content": "x"}], "m")]
+    assert time.perf_counter() - t0 < 1.5
+    # What the first visible character decides (here: hold JSON back whole) still sees it first.
+    assert [ev["content"].strip() for ev in out if ev["type"] == "text"] == ["{}"]

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import AsyncIterator
 
 import anthropic
@@ -50,6 +51,9 @@ _CACHE = {"type": "ephemeral", "ttl": "1h"}
 # Used only when a caller sends no max_tokens. Thinking can't be turned off on current models
 # and max_tokens caps thinking plus answer together, so a small default truncates real work.
 _DEFAULT_MAX_TOKENS = 64000
+
+# Seconds. The app asks GET /status every 5 s and restarts a backend that is slow to answer.
+_REACHABLE_FOR = 60
 
 
 def to_anthropic_messages(messages: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -175,24 +179,34 @@ class AnthropicModelService(ModelService):
         self._context_cap = context_cap
         self._per_model = per_model
         self._models: dict[str, ApiModel] = {}
+        self._status: BackendStatus | None = None
+        self._reachable_until = 0.0
 
     async def start(self) -> BackendStatus:
         # No probe: the first real request reports a bad key just as clearly, and a network
         # round-trip here would slow every backend restart.
-        return BackendStatus(
+        self._status = BackendStatus(
             state=BackendState.CONNECTED,
             detail="Anthropic Messages API",
             base_url=str(self._client.base_url),
         )
+        return self._status
+
+    @property
+    def status(self) -> BackendStatus | None:
+        return self._status
 
     async def stop(self) -> None:
         await self._client.close()
 
     async def reachable(self) -> bool:
+        if time.monotonic() < self._reachable_until:
+            return True
         try:
-            await self._client.models.list(limit=1)
+            await self._client.with_options(max_retries=0, timeout=5).models.list(limit=1)
         except anthropic.APIError:
             return False
+        self._reachable_until = time.monotonic() + _REACHABLE_FOR
         return True
 
     async def list_models(self) -> list[ModelInfo]:

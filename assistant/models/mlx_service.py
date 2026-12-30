@@ -526,7 +526,7 @@ class MlxModelService(ModelService):
 
                 buffer += payload
                 if not first_char_seen:
-                    stripped = buffer.lstrip()
+                    stripped = payload.lstrip()  # everything before it was blank
                     if stripped:
                         first_char_seen = True
                         json_mode = stripped[0] in "{["

@@ -33,11 +33,13 @@ async def split_reasoning(events: AsyncIterator[dict]) -> AsyncIterator[dict]:
     Only a block that opens the reply counts. An answer may quote the tags, and cutting there
     would lose the rest of it."""
     pending = ""
+    blank: list[str] = []  # white space that nothing has followed yet, kept out of every scan
     state = "start"  # start → thinking → closed → answer, or start → answer
 
     def flush() -> list[dict]:
         nonlocal pending
         text, pending = pending, ""
+        blank.clear()
         kind = "reasoning" if state == "thinking" else "text"
         return [{"type": kind, "content": text}] if text.strip() else []
 
@@ -51,7 +53,11 @@ async def split_reasoning(events: AsyncIterator[dict]) -> AsyncIterator[dict]:
                     yield out
                 yield ev
                 continue
-            pending += ev["content"]
+            if state != "answer" and not pending and not ev["content"].strip():
+                blank.append(ev["content"])
+                continue
+            pending = "".join(blank) + pending + ev["content"]
+            blank.clear()
             if state == "start":
                 head = pending.lstrip()
                 if head.startswith(_OPEN):
