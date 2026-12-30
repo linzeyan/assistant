@@ -21,8 +21,8 @@ from pathlib import Path
 _MAX_DIFF_CHARS = 100_000
 _BINARY_SNIFF = 8000
 _MAX_BINARY_COPY = 1_000_000
-_MAX_TEXT_COPY = 16_000_000
-_MAX_TURN_COPY = 64_000_000
+MAX_TEXT_COPY = 16_000_000
+MAX_TURN_COPY = 64_000_000
 
 
 @dataclass(frozen=True)
@@ -40,7 +40,7 @@ Snapshot = bytes | Unread | None
 def read_snapshot(path: Path, room: int | None = None) -> Snapshot:
     """The file's bytes; ``None`` when it can't be read; ``Unread`` when it is a big binary or a
     huge text file, neither of which the diff would show, or has more than ``room`` bytes."""
-    limit = _MAX_TEXT_COPY if room is None else min(room, _MAX_TEXT_COPY)
+    limit = MAX_TEXT_COPY if room is None else min(room, MAX_TEXT_COPY)
     try:
         with open(path, "rb") as f:
             st = os.fstat(f.fileno())
@@ -55,8 +55,8 @@ def read_snapshot(path: Path, room: int | None = None) -> Snapshot:
 
 
 def read_snapshots(paths: dict[str, Path]) -> dict[str, Snapshot]:
-    """``read_snapshot`` of each path, holding at most ``_MAX_TURN_COPY`` bytes in total."""
-    room = _MAX_TURN_COPY
+    """``read_snapshot`` of each path, holding at most ``MAX_TURN_COPY`` bytes in total."""
+    room = MAX_TURN_COPY
     out: dict[str, Snapshot] = {}
     for key, path in paths.items():
         out[key] = snap = read_snapshot(path, room)
@@ -67,10 +67,15 @@ def read_snapshots(paths: dict[str, Path]) -> dict[str, Snapshot]:
 
 def read_after(before: dict[str, Snapshot]) -> dict[str, Snapshot]:
     """The files now, each in the form its ``before`` has, so an untouched one compares equal."""
-    after = read_snapshots({k: Path(k) for k, snap in before.items() if snap is None})
-    for key, snap in before.items():
-        if snap is not None:
-            after[key] = read_snapshot(Path(key), 0 if isinstance(snap, Unread) else None)
+    after: dict[str, Snapshot] = {}
+    room = MAX_TURN_COPY
+    for key, was in before.items():
+        # The size it had is always allowed: running out of room must not make it look changed.
+        limit = 0 if isinstance(was, Unread) else max(room, len(was or b""))
+        now = read_snapshot(Path(key), limit)
+        after[key] = was if now == was else now
+        if after[key] is not was and isinstance(now, bytes):
+            room -= len(now)
     return after
 
 

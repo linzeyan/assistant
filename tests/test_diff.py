@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from assistant.agent import diff
 from assistant.agent.diff import build_turn_changes
 
 
@@ -48,3 +49,19 @@ def test_multiple_files_sorted_and_summed():
     )
     assert [f.path for f in c.files] == ["a.py", "b.py"]  # sorted
     assert c.summary() == "2 files changed (+2/-1)"
+
+
+def test_files_that_grew_are_read_only_while_there_is_room(tmp_path, monkeypatch):
+    # The "before" of a file says nothing about its size now: ten empty files can each become big.
+    monkeypatch.setattr(diff, "MAX_TURN_COPY", 1000)
+    before = {}
+    for i in range(10):
+        path = tmp_path / f"{i}.txt"
+        path.write_text(str(i) * 400)
+        before[str(path)] = b""
+    untouched = tmp_path / "z.txt"
+    untouched.write_bytes(b"z" * 900)
+    before = {str(untouched): b"z" * 900, **before}
+    after = diff.read_after(before)
+    assert sum(isinstance(after[str(tmp_path / f"{i}.txt")], bytes) for i in range(10)) == 2
+    assert after[str(untouched)] == before[str(untouched)]

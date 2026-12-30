@@ -22,6 +22,9 @@ import selectors
 import subprocess
 from pathlib import Path
 
+from . import diff
+from .diff import Snapshot, Unread
+
 _TIMEOUT = 10
 
 
@@ -31,11 +34,12 @@ _TIMEOUT = 10
 _COMMAND_KEYS = r"^(filter\..*\.(clean|smudge|process)|diff\..*\.(textconv|command))$"
 
 
-def _git(cwd, *args: str, text: bool = True):
+def _git(cwd, *args: str, text: bool = True, input: str | None = None):
     return subprocess.run(
         ["git", "-c", "core.fsmonitor=false", "-C", str(cwd), *args],
         capture_output=True,
         text=text,
+        input=input,
         timeout=_TIMEOUT,
     )
 
@@ -73,9 +77,10 @@ def dirty_paths(root: Path) -> dict[str, str]:
     return out
 
 
-def head_bytes(root: Path, relpaths: list[str]) -> dict[str, bytes | None]:
-    """The committed (HEAD) bytes of each path, or None if it isn't tracked there."""
-    out: dict[str, bytes | None] = dict.fromkeys(relpaths)
+def head_snapshots(root: Path, relpaths: list[str]) -> dict[str, Snapshot]:
+    """The committed (HEAD) content of each path, within the limits ``read_snapshots`` has;
+    ``None`` if it isn't tracked there."""
+    out: dict[str, Snapshot] = dict.fromkeys(relpaths)
     if not out:
         return out
     try:
@@ -85,6 +90,20 @@ def head_bytes(root: Path, relpaths: list[str]) -> dict[str, bytes | None]:
             info, _, path = entry.partition("\t")
             if path in out and info.split()[1] == "blob":
                 blobs[path] = info.split()[2]
+        sizes = _git(
+            root, "cat-file", "--batch-check", input="".join(f"{b}\n" for b in blobs.values())
+        ).stdout.splitlines()
+        wanted = {}
+        room = diff.MAX_TURN_COPY
+        for (path, blob), answer in zip(blobs.items(), sizes, strict=False):
+            _, kind, *size = answer.split()  # "<id> blob <size>" or "<id> missing"
+            if kind != "blob":
+                continue
+            if int(size[0]) > min(room, diff.MAX_TEXT_COPY):
+                out[path] = Unread(int(size[0]), 0, "too large")
+            else:
+                wanted[path] = blob
+                room -= int(size[0])
         with (
             subprocess.Popen(
                 ["git", "-c", "core.fsmonitor=false", "-C", str(root), "cat-file", "--batch"],
@@ -93,16 +112,14 @@ def head_bytes(root: Path, relpaths: list[str]) -> dict[str, bytes | None]:
             selectors.DefaultSelector() as answered,
         ):
             answered.register(git.stdout, selectors.EVENT_READ)
-            for path, blob in blobs.items():
+            for path, blob in wanted.items():
                 git.stdin.write(f"{blob}\n".encode())
                 git.stdin.flush()
                 if not answered.select(_TIMEOUT):
                     git.kill()
                     break
-                header = git.stdout.readline().split()  # "<id> blob <size>" or "<id> missing"
-                if len(header) == 3:
-                    out[path] = git.stdout.read(int(header[2]))
-                    git.stdout.read(1)
+                out[path] = git.stdout.read(int(git.stdout.readline().split()[2]))
+                git.stdout.read(1)
     except (OSError, subprocess.SubprocessError):
         pass
     return out

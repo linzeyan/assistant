@@ -18,7 +18,7 @@ from assistant.tools.registry import ToolRegistry
 
 from .compaction import CompactionManager
 from .diff import Snapshot, build_turn_changes, read_after, read_snapshot, read_snapshots
-from .git_changes import dirty_paths, head_bytes, repo_root
+from .git_changes import dirty_paths, head_snapshots, repo_root
 from .hooks import HookRegistry
 from .llm_client import AsyncLLM
 from .prompt import (
@@ -865,7 +865,8 @@ class AgentLoop:
         pre_bytes = state.get("pre_bytes", {})
         # write/edit already captured the files that are in snapshots
         dirty = {r: c for r, c in dirty_paths(root).items() if str(root / r) not in snapshots}
-        head = head_bytes(root, [r for r, c in dirty.items() if c != "??" and r not in pre_bytes])
+        tracked = [r for r, c in dirty.items() if c != "??" and r not in pre_bytes]
+        head = head_snapshots(root, tracked)
         for rel in dirty:
             snapshots[str(root / rel)] = pre_bytes[rel] if rel in pre_bytes else head.get(rel)
 
