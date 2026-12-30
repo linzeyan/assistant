@@ -612,6 +612,14 @@ class AgentLoop:
                     }
                     return
 
+                if self._compaction is not None:
+                    compaction_event = await self._compaction.maybe_compact_turn(session, model)
+                    if compaction_event is not None:
+                        # Reading again what the summary replaced is not a repeat.
+                        idempotent_cache.clear()
+                        seen_calls = {_key}
+                        yield compaction_event
+
             if trace is not None:
                 self._trace.record(trace.finalize("max_iters"))
             yield {"type": "error", "detail": f"reached max tool iterations ({iters})"}

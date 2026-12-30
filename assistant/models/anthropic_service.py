@@ -9,8 +9,10 @@ the exact history it was produced after, and the loop edits history between turn
 context rides the latest user message and is gone on the next turn, and compaction rewrites the
 head. Inside one turn the history is append-only, so the assistant messages after the latest user
 message go back verbatim (``anthropic_content``, the blocks as the API returned them) and older
-ones are rebuilt without thinking. The API accepts thinking dropped as a leading run, and the
-reasoning that matters most — between one tool call and the next — is what survives.
+ones are rebuilt without thinking. A turn that outgrows the window is compacted as well, and the
+steps kept from before that lose their ``anthropic_content``. The API accepts thinking dropped as
+a leading run, and the reasoning that matters most — between one tool call and the next — is what
+survives.
 """
 
 from __future__ import annotations
@@ -277,11 +279,14 @@ class AnthropicModelService(ModelService):
             "max_tokens": max_tokens or _DEFAULT_MAX_TOKENS,
             "messages": msgs,
             "output_config": {"effort": effort},
-            "cache_control": _CACHE,
             "thinking": _THINKING,
             "betas": [_FALLBACK_BETA, _BINDING_BETA],
             "fallbacks": "default",
         }
+        # A lone message without tools is a one-off, such as a compaction's summary of a whole
+        # history: writing it to the cache would only double its price.
+        if tools or len(msgs) > 1:
+            kwargs["cache_control"] = _CACHE
         if system:
             kwargs["system"] = system
         if tools:

@@ -179,7 +179,8 @@ class Settings(BaseSettings):
     # --- conversation compaction (S6) ---
     # When estimated context exceeds (window - reserve), the oldest turns are summarized so a
     # long session stays within the model's window. The window is auto-detected from the model
-    # when possible; compaction_context_window is the fallback. keep_recent is kept verbatim.
+    # when possible; compaction_context_window is the fallback. keep_recent is kept verbatim (at
+    # least a quarter of the window when it is the running turn that outgrew it).
     compaction_enabled: bool = True
     compaction_context_window: int = 8192
     compaction_reserve_tokens: int = 1024

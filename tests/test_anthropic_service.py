@@ -277,7 +277,21 @@ async def test_local_engine_params_never_reach_the_api():
     body = seen[0]
     assert body["max_tokens"] == 500
     assert not {"temperature", "concurrent", "chat_template_kwargs"} & body.keys()
-    assert body["cache_control"]["type"] == "ephemeral"
+
+
+@pytest.mark.asyncio
+async def test_only_a_history_that_comes_back_is_written_to_the_cache():
+    # A write costs twice the input price. A summary of 150,000 tokens is asked for once.
+    tool = {"type": "function", "function": {"name": "t"}}
+    chat = [{"role": r, "content": "x"} for r in ("user", "assistant", "user")]
+    cached = []
+    for messages, tools in ((chat[:1], None), (chat[:1], [tool]), (chat, None)):
+        seen: list[dict] = []
+        service = _service(_message_events([{"type": "text", "text": "x"}], "end_turn"), seen)
+        async for _ in service.stream_chat(messages, "claude-test", tools=tools):
+            pass
+        cached.append("cache_control" in seen[0])
+    assert cached == [False, True, True]
 
 
 async def _sent_effort(model: str, *, service_effort: str = "high", per_model=None, **params) -> str:
