@@ -3,11 +3,12 @@ never drop history on an empty summary, prefer the model's real window over the 
 keep the originals recoverable.
 """
 
+import pytest
+
 from assistant.agent.compaction import CompactionManager
 from assistant.agent.loop import AgentLoop
 from assistant.agent.session import Session
 from assistant.agent.tokens import estimate_messages_tokens
-from assistant.models.anthropic_service import to_anthropic_messages
 from assistant.models.mlx_service import _extract_ctx, _read_context_window
 from assistant.tools.approval import PolicyApprover
 from assistant.tools.base import Tool, ToolContext, ToolResult
@@ -242,6 +243,9 @@ async def test_a_new_request_keeps_the_latest_steps_of_the_turn_before_it(tmp_pa
 
 
 async def test_steps_kept_by_a_compaction_lose_their_thinking_and_later_ones_keep_it(tmp_path):
+    pytest.importorskip("anthropic")
+    from assistant.models.anthropic_service import to_anthropic_messages
+
     # The signatures bind each block to the history before it, which the compaction replaced.
     llm = WorkingLLM(30, window=5000)
     await _read_pages(llm, tmp_path)

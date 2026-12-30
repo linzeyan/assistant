@@ -695,9 +695,15 @@ async def test_fb20261230b_a_reply_that_starts_with_many_line_breaks_does_not_fr
     tmp_path,
 ):
     _make_model(tmp_path, "m")
-    svc = _service(tmp_path, tokens=["\n"] * 200_000 + ["{", "}"])
-    t0 = time.perf_counter()
-    out = [ev async for ev in svc.stream_chat([{"role": "user", "content": "x"}], "m")]
-    assert time.perf_counter() - t0 < 1.5
-    # What the first visible character decides (here: hold JSON back whole) still sees it first.
-    assert [ev["content"].strip() for ev in out if ev["type"] == "text"] == ["{}"]
+
+    async def reply(blanks):
+        svc = _service(tmp_path, tokens=["\n"] * blanks + ["{", "}"])
+        t0 = time.process_time()
+        out = [ev async for ev in svc.stream_chat([{"role": "user", "content": "x"}], "m")]
+        # What the first visible character decides (here: hold JSON back whole) still sees it first.
+        assert [ev["content"].strip() for ev in out if ev["type"] == "text"] == ["{}"]
+        return time.process_time() - t0
+
+    # Eight times the line breaks: about 8 times the work, 64 when each one reads all before it.
+    short = min([await reply(40_000) for _ in range(3)])
+    assert await reply(320_000) < 20 * short
