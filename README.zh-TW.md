@@ -134,7 +134,11 @@ cd drive
 | 語音轉文字＋文字轉語音 | `make setup-audio` | mlx-audio |
 | 語意記憶搜尋 | `make setup-embeddings` | mlx-embeddings |
 
-`make install` 全部裝。沒裝的擴充會回報 *unavailable*——不會讓後端當掉。
+`make install` 全部裝。沒裝的擴充會回報 *unavailable*——不會讓後端當掉。app 和 `make` 裝的都是
+`uv.lock` 裡的版本，也就是發版前測過的那一組。
+
+預設的聲音（Kokoro）只會說英文，需要 Python 3.11 或 3.12；app 預設用 3.12。要說別的語言，把 `tts_model`
+設成會說那種語言的模型。
 
 ---
 

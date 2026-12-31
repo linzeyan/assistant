@@ -28,58 +28,50 @@ help:  ## show available targets
 		| awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
 install:  ## install the APP: venv + ALL managed MLX tools (the way to run it)
-	@test -d $(VENV) || $(UV) venv
-	$(UV) pip install -e ".[all]"
+	$(UV) sync --frozen --inexact --extra all
 
 setup:  ## create venv (if needed) + install python dev deps only  [for development]
-	@test -d $(VENV) || $(UV) venv
-	$(UV) pip install -e ".[dev]"
+	$(UV) sync --frozen --inexact --extra dev
 
 setup-mlx:  ## dev + mlx-lm (native, no-omlx inference backend)
-	@test -d $(VENV) || $(UV) venv
-	$(UV) pip install -e ".[dev,mlx]"
+	$(UV) sync --frozen --inexact --extra dev --extra mlx
 
 setup-images:  ## dev + mflux (image generation, Apple Silicon)
-	@test -d $(VENV) || $(UV) venv
-	$(UV) pip install -e ".[dev,images]"
+	$(UV) sync --frozen --inexact --extra dev --extra images
 
 setup-embeddings:  ## dev + mlx-embeddings (semantic memory search)
-	@test -d $(VENV) || $(UV) venv
-	$(UV) pip install -e ".[dev,embeddings]"
+	$(UV) sync --frozen --inexact --extra dev --extra embeddings
 
 setup-vlm:  ## dev + mlx-vlm (vision: read images)
-	@test -d $(VENV) || $(UV) venv
-	$(UV) pip install -e ".[dev,vlm]"
+	$(UV) sync --frozen --inexact --extra dev --extra vlm
 
 setup-audio:  ## dev + mlx-audio (speech-to-text + text-to-speech)
-	@test -d $(VENV) || $(UV) venv
-	$(UV) pip install -e ".[dev,audio]"
+	$(UV) sync --frozen --inexact --extra dev --extra audio
 
 setup-video:  ## dev + mlx-video (text-to-video: Wan / LTX)
-	@test -d $(VENV) || $(UV) venv
-	$(UV) pip install -e ".[dev,video]"
+	$(UV) sync --frozen --inexact --extra dev --extra video
 
 test:  ## run the python test suite (mocks omlx; no install required)
 	$(PY) -m pytest -q
 
-lock-check:  ## fail if uv.lock has drifted from pyproject (the lock is not an install input)
+lock-check:  ## fail if uv.lock has drifted from pyproject
 	$(UV) lock --check
 
-# What users actually run is `uv pip install assistant.whl[all]` (bootstrap.sh) — a FRESH
-# resolve on their machine, not an install of uv.lock. So the thing worth gating in CI is
-# "does that resolve still work", not "is the lock reproducible": the deploy breakages we
-# hit (N16 hub 2.0, N33 numba backtracking to an unbuildable llvmlite) were both invisible
-# to `make setup`, which only installs [dev]. Resolve into a throwaway venv so nothing
-# already installed can satisfy a constraint and hide the conflict.
+# What users actually run is `uv pip install assistant.whl[all]` held to the versions of
+# uv.lock (bootstrap.sh). `make setup` only installs [dev], so it can't see a locked version
+# that has no wheel for macOS or for one of the Pythons. Resolve into a throwaway venv so
+# nothing already installed can satisfy a constraint and hide the conflict.
 #
 # PYVER is a knob because Settings > Backend runtime is a free-text field: anything from
 # requires-python's floor upwards is a shape a user can actually run. CI sweeps that range.
-deps-check: lock-check  ## verify the shipped [all] install still resolves (override PYVER=3.13)
+deps-check: lock-check  ## verify the locked [all] install works on macOS (override PYVER=3.13)
 	$(UV) build --wheel --out-dir $(DIST)
+	$(UV) export --frozen --all-extras --no-emit-project --no-header --no-annotate \
+	  -o $(DIST)/requirements.txt >/dev/null
 	rm -rf $(DIST)/.deps-venv
 	$(UV) venv --python $(PYVER) $(DIST)/.deps-venv
 	MACOSX_DEPLOYMENT_TARGET=$(MACOS) $(UV) pip install --python $(DIST)/.deps-venv/bin/python \
-	  --python-platform aarch64-apple-darwin --dry-run \
+	  --python-platform aarch64-apple-darwin --dry-run --constraints $(DIST)/requirements.txt \
 	  "$$(ls -t $(DIST)/assistant-*.whl | head -1)[all]"
 	rm -rf $(DIST)/.deps-venv
 

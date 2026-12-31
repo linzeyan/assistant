@@ -77,7 +77,7 @@ def is_allowed(
     host = _host_name(request.headers.get("host", "").lower())
     if not (_is_loopback_ip(client) and host in _LOOPBACK_NAMES):
         return False
-    return request.url.path.startswith("/v1/") or _matches(presented, client_token)
+    return request.scope["path"].startswith("/v1/") or _matches(presented, client_token)
 
 
 def is_loopback_bind(backend_host: str) -> bool:

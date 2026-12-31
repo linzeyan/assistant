@@ -176,10 +176,11 @@ async def test_headroom_is_zero_when_count_cap_full(tmp_path):
     assert uncapped.headroom_bytes() == 10**9 - 120
 
 
-async def test_admission_budgets_working_memory_not_just_weights(tmp_path):
+async def test_admission_budgets_working_memory_not_just_weights(tmp_path, monkeypatch):
     # The real incident, scaled down: three models whose WEIGHTS sum to 114 under a 124 ceiling
     # were all admitted, then the first decode OOM-killed the backend. Booking weights alone is
     # the bug — generation needs room too, so the third load must evict rather than "fit".
+    monkeypatch.setattr(mlx_engine, "_active_memory_bytes", lambda: None)  # other tests' arrays
     pool = MlxEnginePool(
         max_loaded=0, loader=lambda p, _k=None: FakeEngine(str(p)), mem_ceiling_bytes=124
     )
@@ -270,6 +271,7 @@ async def test_admission_counts_memory_an_evicted_model_has_not_returned(tmp_pat
     # "free" while those weights are still physically resident. Admitting on the books alone
     # stacked a new model on memory that never left — a fusion panel evicted a 70GB judge, loaded
     # 79GB a second later, and the OS killed the backend.
+    monkeypatch.setattr(mlx_engine, "_active_memory_bytes", lambda: None)  # other tests' arrays
     for name, size in (("resident", 60), ("incoming", 50)):
         d = tmp_path / name
         d.mkdir()
@@ -951,6 +953,7 @@ def real_transformers(monkeypatch, tmp_path):
     """The library itself behind stand-ins for the mlx packages. ``trust`` is how they call it:
     all but mlx-lm pass True for some model types, mlx-lm leaves it out."""
     transformers = pytest.importorskip("transformers", exc_type=ImportError)
+    mx = pytest.importorskip("mlx.core", exc_type=ImportError)
     import jinja2
     from transformers import dynamic_module_utils
 
@@ -970,16 +973,12 @@ def real_transformers(monkeypatch, tmp_path):
                 return object(), tokenizer(path, None)
             raise ValueError("Unrecognized processing class") from exc
 
-    def transcribe(model_path, audio_path):
-        load(model_path)
-        return types.SimpleNamespace(text="hello")
+    def load_speech(path):
+        load(path)
+        spoken = types.SimpleNamespace(audio=mx.zeros(1), sample_rate=24000)
+        return types.SimpleNamespace(generate=lambda *a, text=None: [spoken] if text else heard)
 
-    def speak(model_path, file_prefix, **kw):
-        try:
-            load(model_path)
-            Path(f"{file_prefix}.wav").touch()
-        except Exception as exc:  # mlx-audio's own way with every failure
-            print(f"Error loading model: {exc}")
+    heard = types.SimpleNamespace(text="hello")
 
     def embed(*a):
         return types.SimpleNamespace(text_embeds=types.SimpleNamespace(tolist=lambda: [[1.0]]))
@@ -999,10 +998,9 @@ def real_transformers(monkeypatch, tmp_path):
             "validate_drafter_compatibility": lambda *a: None,
         },
         "mlx_audio": {},
-        "mlx_audio.stt": {},
-        "mlx_audio.stt.generate": {"generate": transcribe},
-        "mlx_audio.tts": {},
-        "mlx_audio.tts.generate": {"generate_audio": speak},
+        "mlx_audio.audio_io": {"write": lambda path, audio, rate: path.touch()},
+        "mlx_audio.stt": {"load": load_speech},
+        "mlx_audio.tts": {"load": load_speech},
         "mlx_embeddings": {"load": load, "generate": embed},
         "mlx_video": {},
         "mlx_video.models": {},

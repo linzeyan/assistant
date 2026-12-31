@@ -460,7 +460,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             log.warning(
                 "refused %s %s: client=%s host=%r origin=%r (no valid token, or a browser "
                 "page from another site)",
-                request.method, request.url.path,
+                request.method, request.scope["path"],
                 request.client.host if request.client else "?", request.headers.get("host"),
                 request.headers.get("origin"),
             )
@@ -468,7 +468,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # The compat routes read the body with request.json() whatever its declared type. A
         # page can POST text/plain without a CORS preflight; requiring JSON forces one, which
         # this backend never answers.
-        if request.method == "POST" and request.url.path.startswith("/v1/"):
+        if request.method == "POST" and request.scope["path"].startswith("/v1/"):
             ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if ctype != "application/json":
                 return JSONResponse(
@@ -494,11 +494,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dur = (time.perf_counter() - started) * 1000
             req_log.exception(
                 "req %s %s %s -> unhandled error %.0fms", rid, request.method,
-                request.url.path, dur,
+                request.scope["path"], dur,
             )
             raise
         dur = (time.perf_counter() - started) * 1000
-        path = request.url.path
+        path = request.scope["path"]
         if response.status_code >= 500:
             level = logging.ERROR
         elif response.status_code >= 400:

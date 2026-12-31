@@ -10,6 +10,8 @@ from __future__ import annotations
 from assistant.config import Settings
 from assistant.main import create_app
 from fastapi.testclient import TestClient
+from starlette.datastructures import URL
+from starlette.requests import HTTPConnection
 
 
 def _client(tmp_path, client_ip="127.0.0.1", host="127.0.0.1:9981", token=None, app_token=True):
@@ -48,3 +50,17 @@ def test_remote_client_needs_the_token(tmp_path):
         # Both header shapes real clients send: OpenAI SDKs (Bearer) and Claude Code (x-api-key).
         assert c.get("/sessions", headers={"Authorization": "Bearer s3cret"}).status_code == 200
         assert c.get("/sessions", headers={"x-api-key": "s3cret"}).status_code == 200
+
+
+def test_the_host_header_does_not_decide_the_path(tmp_path, monkeypatch):
+    # request.url begins with whatever Host says. Starlette checks Host since 1.0.1; this is the
+    # address it built before that.
+    monkeypatch.setattr(HTTPConnection, "url", property(
+        lambda self: URL(f"http://{self.headers['host']}{self.scope['path']}")
+    ))
+    with _client(tmp_path, app_token=False) as c:
+        # Another account on this Mac, with no token, dressing a private route up as /v1/.
+        assert c.get("/sessions", headers={"Host": "127.0.0.1:9981/v1/?"}).status_code == 403
+        # The other way round: /v1/ must stay /v1/, which takes only JSON.
+        r = c.post("/v1/messages", headers={"Host": "127.0.0.1:9981/x?", "Content-Type": "text/plain"})
+        assert r.status_code == 415

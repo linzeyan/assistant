@@ -44,7 +44,7 @@ FEATURES: dict[str, dict[str, str]] = {
         # git-only; same pin as pyproject's [video] extra. Declaring it as a built-in source
         # also keeps this feature off the PyPI-latest path, where the impostor's version
         # numbers would drive a meaningless "update available" badge.
-        "spec": "git+https://github.com/Blaizzy/mlx-video.git",
+        "spec": "git+https://github.com/Blaizzy/mlx-video.git@87db56a51758fefb748a359b90a5283bb8ba4837",
     },
     "anthropic": {"package": "anthropic", "module": "anthropic", "label": "Claude API (anthropic)"},
 }
@@ -177,7 +177,7 @@ def check_tools(
         installed = _installed(meta["module"])
         version = _installed_version(package) if installed else None
         source = install_source(key, sources)
-        if source:
+        if key in sources:
             # A patched/git source has no PyPI version to compare — offer a refresh
             # whenever the tool is present so the user can re-pull the latest build (N5/N11).
             update = installed

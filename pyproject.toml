@@ -6,11 +6,8 @@ requires-python = ">=3.11"
 # Upper bounds are deliberate: hermes-agent's litellm supply-chain incident is the
 # cautionary tale for unbounded deps. Pin majors, bump intentionally.
 #
-# These bounds are the ONLY thing standing between an upstream release and a user's
-# machine: every install path (`make install`, the .app's bootstrap.sh, the in-app managed
-# -tools installer) resolves fresh against them. uv.lock is NOT an install input — nothing
-# reads it. It exists so Dependabot / GitHub's dependency graph can see the ~160 transitive
-# packages that pyproject alone doesn't name, and `make deps-check` keeps it honest.
+# uv.lock decides what gets installed (`make install`, the .app's bootstrap.sh). These bounds
+# only limit what `uv lock` may pick.
 dependencies = [
     "fastapi>=0.115,<1.0",
     "uvicorn[standard]>=0.30,<1.0",
@@ -31,10 +28,21 @@ dependencies = [
 mlx = ["mlx-lm>=0.31,<1.0"]            # native LLM inference backend (>=0.31: batch lane API, N104)
 images = ["mflux>=0.18,<1.0"]          # FLUX image generation + Qwen-Image-Edit
 embeddings = ["mlx-embeddings>=0.0.1,<1.0"]  # semantic memory search
-vlm = ["mlx-vlm>=0.1,<1.0"]            # vision-language (read images)
-audio = ["mlx-audio>=0.2,<1.0"]        # speech-to-text + text-to-speech
+vlm = ["mlx-vlm>=0.6.3,<1.0"]          # vision-language (read images)
+audio = [                              # speech-to-text + text-to-speech
+    "mlx-audio>=0.4.4,<0.7",
+    # What misaki[en] lists for the default voice, without spacy-curated-transformers: that one
+    # crashes the backend when it exits.
+    "misaki>=0.9.4,<1.0; python_version < '3.13'",
+    "num2words>=0.5,<1.0; python_version < '3.13'",
+    "phonemizer-fork>=3.3,<4.0; python_version < '3.13'",
+    "espeakng-loader>=0.2,<1.0; python_version < '3.13'",
+    "spacy>=3.8,<4.0; python_version < '3.13'",
+    "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl ; python_version < '3.13'",
+    "imageio-ffmpeg>=0.6,<1.0",
+]
 video = [
-    "mlx-video @ git+https://github.com/Blaizzy/mlx-video.git",  # Blaizzy's MLX gen lib; the same-named PyPI package is an unrelated I/O lib
+    "mlx-video @ git+https://github.com/Blaizzy/mlx-video.git@87db56a51758fefb748a359b90a5283bb8ba4837",  # Blaizzy's MLX gen lib; the same-named PyPI package is an unrelated I/O lib
     # mlx-video pulls librosa -> numba -> llvmlite. Under the full [all] set (with mlx-audio
     # also wanting librosa) uv backtracks to the ancient numba 0.53.1, whose llvmlite 0.36
     # can't build on Python 3.12 and breaks the managed-venv install. Floor numba to a build

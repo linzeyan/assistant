@@ -63,8 +63,8 @@ jobs:
         run: make test
 
   # Guards the two things `make setup` can't see: uv.lock silently rotting away from
-  # pyproject (it drifted generations before anyone noticed), and the user-facing
-  # `wheel[all]` resolve breaking on an upstream release.
+  # pyproject (it drifted generations before anyone noticed), and a locked version that the
+  # user-facing `wheel[all]` install can't use on one of the Pythons.
   #
   # The matrix spans requires-python's floor to the newest interpreter it admits, because
   # Settings > Backend runtime takes a free-text version — every one of these is a venv a
@@ -105,8 +105,10 @@ jobs:
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3 — app-package builds the backend wheel via `uv build`
       - name: Swift version
         run: swift --version
-      - name: Test the packaging script
-        run: make setup && .venv/bin/python -m pytest -q tests/test_packaging.py
+      - name: Test the packaging script, and speech against the real mlx-audio
+        run: make setup-audio && .venv/bin/python -m pytest -q tests/test_packaging.py tests/test_mlx_audio.py
+        env:
+          UV_PYTHON: "3.12" # the app's default; the default voice has no packages for 3.13+
 
       # Import the Developer ID Application cert into a throwaway keychain so codesign can
       # find it non-interactively. The signing identity is read back from the keychain and

@@ -10,8 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import subprocess
+import tempfile
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from .mlx_engine import no_bundled_code
@@ -34,7 +38,7 @@ class MlxAudioBackend(AudioService):
     def __init__(
         self,
         audio_dir: Path,
-        stt_model: str = "mlx-community/whisper-tiny",
+        stt_model: str = "mlx-community/whisper-tiny-asr-fp16",
         tts_model: str = "mlx-community/Kokoro-82M-bf16",
     ):
         self._dir = Path(audio_dir)
@@ -60,27 +64,45 @@ class MlxAudioBackend(AudioService):
         return await asyncio.to_thread(self._speak_sync, text)
 
     def _transcribe_sync(self, audio_path: str) -> str:
-        # Single integration point with mlx-audio STT.
-        from mlx_audio.stt.generate import generate as stt_generate
+        from mlx_audio.stt import load
+        from mlx_audio.stt.models.whisper.whisper import Model as Whisper
 
-        with no_bundled_code():
-            result = stt_generate(model_path=self._stt_model, audio_path=audio_path)
-        return getattr(result, "text", str(result))
+        with no_bundled_code(), _decodable(audio_path) as path:
+            model = load(self._stt_model)
+            if isinstance(model, Whisper):
+                # "unknown" is the same token as the end of the text, which mlx-audio would forbid.
+                model.get_tokenizer().hf_tokenizer.unk_token = None
+            return model.generate(path).text
 
     def _speak_sync(self, text: str) -> Path:
-        # Single integration point with mlx-audio TTS. It writes ``<file_prefix>.wav``.
-        from mlx_audio.tts.generate import generate_audio
+        import mlx.core as mx
+        from mlx_audio.audio_io import write
+        from mlx_audio.tts import load
 
-        prefix = self._dir / f"tts_{uuid.uuid4().hex[:8]}"
-        with no_bundled_code() as refused:
-            generate_audio(
-                text=text,
-                model_path=self._tts_model,
-                file_prefix=str(prefix),
-                audio_format="wav",
-                verbose=False,
-            )
-        out = prefix.with_suffix(".wav")
-        if refused and not out.exists():  # generate_audio prints its errors and returns
-            raise refused[0]
+        with no_bundled_code():
+            parts = list(load(self._tts_model).generate(text=text))
+        if not parts:
+            raise RuntimeError(f"{self._tts_model} found nothing to say in this text")
+        out = self._dir / f"tts_{uuid.uuid4().hex[:8]}.wav"
+        write(out, mx.concatenate([part.audio for part in parts]), parts[0].sample_rate)
         return out
+
+
+@contextmanager
+def _decodable(audio_path: str) -> Iterator[str]:
+    """The path of a file mlx-audio can read by itself. It hands every other format to an ffmpeg
+    and ffprobe on PATH, which the app's backend doesn't have, and it goes by the extension."""
+    if Path(audio_path).suffix.lower() in (".wav", ".mp3", ".flac"):
+        yield audio_path
+        return
+    import imageio_ffmpeg
+
+    with tempfile.TemporaryDirectory(prefix="assistant-stt-") as folder:
+        wav = f"{folder}/audio.wav"
+        done = subprocess.run(
+            [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i", f"file:{audio_path}", wav],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        )
+        if done.returncode != 0:
+            raise RuntimeError(f"could not read this audio file: {done.stderr.strip()[-300:]}")
+        yield wav

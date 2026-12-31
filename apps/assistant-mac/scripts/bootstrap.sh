@@ -8,6 +8,7 @@
 #   UV              path to the uv binary                        (required)
 #   VENV_DIR        where to create the venv                     (required)
 #   WHEEL           assistant wheel to install into the venv     (required)
+#   LOCK            versions to install, exported from uv.lock   (required)
 #   PYTHON_VERSION  uv-managed Python to use (default 3.12)
 #   EXTRAS          wheel extras to install (default: all; "" for none)
 #
@@ -16,6 +17,7 @@ set -euo pipefail
 : "${UV:?UV (path to the uv binary) is required}"
 : "${VENV_DIR:?VENV_DIR is required}"
 : "${WHEEL:?WHEEL (path to the assistant wheel) is required}"
+: "${LOCK:?LOCK (path to the requirements.txt exported from uv.lock) is required}"
 PYTHON_VERSION="${PYTHON_VERSION:-3.12}"
 
 # Floor: the backend needs >= 3.11 (pyproject requires-python; runtime uses tomllib).
@@ -31,8 +33,8 @@ fi
 echo "==> Ensuring uv-managed Python ${PYTHON_VERSION}"
 "$UV" python install "$PYTHON_VERSION"
 
-# Create the venv only when missing — an update reuses the existing one (keeping its
-# already-installed heavy deps like mlx-lm) and just reinstalls the assistant package.
+# Create the venv only when missing — an update reuses the existing one, reinstalls the
+# assistant package and changes only the dependencies whose locked version moved.
 if [ ! -x "${VENV_DIR}/bin/python" ]; then
     echo "==> Creating venv at ${VENV_DIR}"
     "$UV" venv "$VENV_DIR" --python "$PYTHON_VERSION"
@@ -55,17 +57,17 @@ TARGET="$WHEEL"
 [ -n "$EXTRAS" ] && TARGET="${WHEEL}[${EXTRAS}]"
 # --reinstall-package assistant forces OUR package to reinstall even at the same version,
 # so a rebuilt wheel's code changes (new tools, fixes) are actually picked up — uv would
-# otherwise treat 0.1.0 as already satisfied and skip it. Heavy deps stay put, so an
-# update is fast.
+# otherwise treat 0.1.0 as already satisfied and skip it.
 echo "==> Installing backend from ${TARGET}"
-"$UV" pip install --python "${VENV_DIR}/bin/python" --reinstall-package assistant "$TARGET"
+"$UV" pip install --python "${VENV_DIR}/bin/python" --reinstall-package assistant \
+    --constraints "$LOCK" "$TARGET"
 
 SERVER="${VENV_DIR}/bin/assistant-server"
 if [ ! -x "$SERVER" ]; then
     echo "bootstrap failed: ${SERVER} not found after install" >&2
     exit 1
 fi
-# Record the installed wheel's hash so the app can detect a newer .app shipping a
-# different wheel and trigger a reinstall (same version, changed code).
-shasum -a 256 "$WHEEL" | awk '{print $1}' > "${VENV_DIR}/.assistant-wheel-sha" || true
+# Record the hash of what was installed so the app can detect a newer .app shipping a
+# different wheel or different locked versions and trigger a reinstall.
+cat "$WHEEL" "$LOCK" | shasum -a 256 | awk '{print $1}' > "${VENV_DIR}/.assistant-wheel-sha" || true
 echo "==> Ready: ${SERVER}"

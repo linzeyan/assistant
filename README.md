@@ -160,7 +160,11 @@ the **Setup** screen on demand. From source:
 | Semantic memory search | `make setup-embeddings` | mlx-embeddings |
 
 `make install` installs them all. A missing extra reports *unavailable* — it never
-crashes the backend.
+crashes the backend. The app and the `make` targets install the versions in `uv.lock`, the
+ones a release was tested with.
+
+The default voice (Kokoro) speaks English and needs Python 3.11 or 3.12; the app uses 3.12
+unless you change it. For another language, set `tts_model` to a model that speaks it.
 
 ---
 

@@ -34,12 +34,15 @@ if [ -f "$APP_DIR/Resources/AppIcon.icns" ]; then
     cp "$APP_DIR/Resources/AppIcon.icns" "$BUNDLE/Contents/Resources/AppIcon.icns"
 fi
 
-# Thin-app backend payload: the wheel + bootstrap script the GUI installs into a
-# managed venv on first run (the app ships no Python itself).
+# Thin-app backend payload: the wheel, the locked versions of what it needs, and the
+# bootstrap script the GUI installs them with into a managed venv on first run (the app
+# ships no Python itself).
 echo "==> Building + bundling backend wheel"
 BACKEND_RES="$BUNDLE/Contents/Resources/backend"
 mkdir -p "$BACKEND_RES"
 ( cd "$ROOT_DIR" && uv build --wheel -o "$BACKEND_RES" >/dev/null )
+( cd "$ROOT_DIR" && uv export --frozen --all-extras --no-emit-project --no-header --no-annotate \
+    -o "$BACKEND_RES/requirements.txt" >/dev/null )
 rm -f "$BACKEND_RES/.gitignore"  # uv drops one in the output dir; keep the bundle clean
 cp "$APP_DIR/scripts/bootstrap.sh" "$BACKEND_RES/bootstrap.sh"
 chmod +x "$BACKEND_RES/bootstrap.sh"

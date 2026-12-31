@@ -125,7 +125,7 @@ class Settings(BaseSettings):
     embed_memory: bool = True  # embeddings-backed semantic memory search
     embed_model: str = "mlx-community/bge-small-en-v1.5-bf16"
     vlm_model: str = "mlx-community/Qwen2-VL-2B-Instruct-4bit"
-    stt_model: str = "mlx-community/whisper-tiny"
+    stt_model: str = "mlx-community/whisper-tiny-asr-fp16"
     tts_model: str = "mlx-community/Kokoro-82M-bf16"
 
     # --- model lifecycle / memory guardrails (MLX unified memory is the top risk) ---

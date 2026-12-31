@@ -75,32 +75,41 @@ enum Bootstrap {
         return entries.first { $0.pathExtension == "whl" }
     }
 
+    /// The versions uv.lock pins, exported by package.sh.
+    static func bundledLock() -> URL? {
+        bundledBackendDir()?.appendingPathComponent("requirements.txt")
+    }
+
     static func bundledBootstrapScript() -> URL? {
         bundledBackendDir()?.appendingPathComponent("bootstrap.sh")
     }
 
-    /// Where bootstrap.sh records the hash of the wheel it installed.
+    /// Where bootstrap.sh records the hash of the wheel and locked versions it installed.
     static func managedWheelMarker() -> URL {
         managedVenvDir().appendingPathComponent(".assistant-wheel-sha")
     }
 
-    /// SHA-256 (lowercase hex) of the bundled wheel — matches what bootstrap.sh writes
-    /// (`shasum -a 256`), so the app can compare what's shipped vs what's installed.
-    static func bundledWheelSHA() -> String? {
-        guard let wheel = bundledWheel(), let data = try? Data(contentsOf: wheel) else {
-            return nil
+    /// SHA-256 (lowercase hex) of the files one after the other — matches what bootstrap.sh
+    /// writes (`cat … | shasum -a 256`), so the app can compare what's shipped vs what's installed.
+    static func sha256(of files: [URL]) -> String? {
+        var hash = SHA256()
+        for file in files {
+            guard let data = try? Data(contentsOf: file) else { return nil }
+            hash.update(data: data)
         }
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// True when a managed venv exists but was installed from a different wheel than the
-    /// one now bundled (the .app was updated, or the venv predates hash tracking) — so its
-    /// backend code is stale and must be reinstalled before use.
+    /// True when a managed venv exists but was installed from a different wheel or other
+    /// locked versions than the ones now bundled (the .app was updated, or the venv predates
+    /// hash tracking) — so it is stale and must be reinstalled before use.
     static func managedVenvNeedsUpdate() -> Bool {
         guard FileManager.default.isExecutableFile(atPath: managedServer().path) else {
             return false  // no managed venv yet → that's first-run bootstrap, not an update
         }
-        guard let bundled = bundledWheelSHA() else { return false }  // dev run: no wheel
+        guard let wheel = bundledWheel(), let lock = bundledLock(),
+              let bundled = sha256(of: [wheel, lock])
+        else { return false }  // dev run: no wheel
         let installed = (try? String(contentsOf: managedWheelMarker(), encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return installed != bundled
@@ -210,36 +219,40 @@ final class BackendBootstrap: ObservableObject {
     /// `assistant-server` exists and `BackendProcess.defaultCommand()` will find it.
     func bootstrap() async {
         guard let uv = Bootstrap.resolveUv() else { phase = .needsUv; return }
-        guard let wheel = Bootstrap.bundledWheel(), let script = Bootstrap.bundledBootstrapScript() else {
+        guard let wheel = Bootstrap.bundledWheel(), let lock = Bootstrap.bundledLock(),
+              let script = Bootstrap.bundledBootstrapScript()
+        else {
             phase = .failed("bundled backend payload missing (build with `make app-package`)")
             return
         }
         log = ""
         phase = .working("Creating venv + installing backend…")
-        let code = await runBootstrap(uv: uv, wheel: wheel, script: script)
+        let code = await runBootstrap(uv: uv, wheel: wheel, lock: lock, script: script)
         phase = code == 0 ? .ready : .failed("bootstrap exited \(code)")
     }
 
     /// Reinstall the bundled wheel into an existing managed venv (the app-update path).
-    /// bootstrap.sh is idempotent — it reuses the venv and force-reinstalls just the
-    /// assistant package — so this is a fast refresh. Best effort: returns success.
+    /// bootstrap.sh is idempotent — it reuses the venv, force-reinstalls the assistant
+    /// package and downloads only what the lock changed. Best effort: returns success.
     func updateManagedVenv() async -> Bool {
         guard let uv = Bootstrap.resolveUv(),
               let wheel = Bootstrap.bundledWheel(),
+              let lock = Bootstrap.bundledLock(),
               let script = Bootstrap.bundledBootstrapScript()
         else { return false }
         log = ""
         phase = .working("Updating backend…")
-        let code = await runBootstrap(uv: uv, wheel: wheel, script: script)
+        let code = await runBootstrap(uv: uv, wheel: wheel, lock: lock, script: script)
         phase = code == 0 ? .ready : .failed("update exited \(code)")
         return code == 0
     }
 
-    private func runBootstrap(uv: String, wheel: URL, script: URL) async -> Int32 {
+    private func runBootstrap(uv: String, wheel: URL, lock: URL, script: URL) async -> Int32 {
         await run("/bin/bash", [script.path], env: [
             "UV": uv,
             "VENV_DIR": Bootstrap.managedVenvDir().path,
             "WHEEL": wheel.path,
+            "LOCK": lock.path,
             "PYTHON_VERSION": Bootstrap.pythonVersion(),
         ])
     }

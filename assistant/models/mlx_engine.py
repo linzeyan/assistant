@@ -1011,20 +1011,19 @@ def _sandbox_templates() -> None:
 
 
 @contextmanager
-def no_bundled_code() -> Iterator[list[ModelLoadError]]:
+def no_bundled_code() -> Iterator[None]:
     """Every load and every chat template goes through this block, which runs no code that came
     with the model.
 
     transformers runs the Python file a checkpoint's ``auto_map`` names when its caller trusts the
     checkpoint, and the mlx packages do that for many model types whatever we pass. Here it is
     refused: a load that gets by with transformers' own classes works, any other fails with the
-    message above, also when the library raises an error of its own instead. The refusals are
-    yielded for a library that raises nothing."""
+    message above, also when the library raises an error of its own instead."""
     global _fetch_module
     try:
         from transformers import dynamic_module_utils
     except ImportError:  # then none of the mlx packages loads anything
-        yield []
+        yield
         return
     _sandbox_templates()
     current = dynamic_module_utils.get_cached_module_file
@@ -1033,7 +1032,7 @@ def no_bundled_code() -> Iterator[list[ModelLoadError]]:
         dynamic_module_utils.get_cached_module_file = _fetch_module_unless_loading
     _loading.refused = refused = []
     try:
-        yield refused
+        yield
     except Exception as exc:
         if refused:
             raise _bundled_code_error("auto_map in its config files") from exc

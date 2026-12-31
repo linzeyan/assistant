@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 from assistant.config import Settings
 from assistant.setup.manage import (
     FEATURES,
@@ -92,6 +95,23 @@ def test_video_installs_from_git_not_pypi():
     assert cmd[-1] == spec and "mlx-video" not in cmd[:-1]
     update = install_command("video", uv="/opt/homebrew/bin/uv", upgrade=True)
     assert "--reinstall" in update and "--upgrade" not in update
+
+
+def test_mlx_video_is_one_commit_everywhere(monkeypatch):
+    # Without a commit every install took whatever upstream had that day.
+    spec = FEATURES["video"]["spec"]
+    assert re.fullmatch(r"git\+https://\S+@[0-9a-f]{40}", spec)
+    root = Path(__file__).resolve().parent.parent
+    assert f'"mlx-video @ {spec}"' in (root / "pyproject.toml").read_text()
+    assert spec.rsplit("@", 1)[1] in (root / "uv.lock").read_text()
+    # Pulling the same commit again is no update; a user's own source can move.
+    monkeypatch.setattr("assistant.setup.manage._installed", lambda _m: True)
+
+    def offered(**settings):
+        return {t["feature"]: t["update_available"] for t in check_tools(Settings(**settings))}["video"]
+
+    assert offered() is False
+    assert offered(managed_tool_sources={"video": "git+https://x/mlx-video.git@main"}) is True
 
 
 def test_config_source_beats_builtin_spec():
