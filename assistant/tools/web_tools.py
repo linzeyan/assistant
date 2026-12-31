@@ -2,12 +2,13 @@
 
 Dependency-free beyond httpx (already the model/omlx transport): ``web_search`` scrapes
 DuckDuckGo's HTML endpoint (no API key), ``fetch_url`` strips a page to readable text.
-Both are read-only, so they're not approval-gated — but they DO make outbound network
-calls, hence short timeouts and best-effort failure (a clear message, never a hang) so a
-flaky network degrades gracefully instead of stalling the agent loop.
+Both are read-only, but they DO make outbound network calls, hence short timeouts and
+best-effort failure (a clear message, never a hang) so a flaky network degrades gracefully
+instead of stalling the agent loop.
 
-Because nobody approves a fetch, ``fetch_url`` only reaches public addresses: a page that
-talks the model into fetching http://127.0.0.1:9981/..., a router's admin page or a cloud
+``fetch_url`` asks before it opens an address the model made up (see ``SeenAddresses``). An
+address a page names opens without asking, so ``fetch_url`` only reaches public ones: a page
+that talks the model into fetching http://127.0.0.1:9981/..., a router's admin page or a cloud
 metadata endpoint would otherwise get the answer read back into the conversation.
 """
 
@@ -16,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 
@@ -36,6 +37,7 @@ _FETCH_UA = "Assistant/0.1 (+https://gitlab.com/linzeyan/assistant) python-httpx
 _TIMEOUT = 12.0
 _MAX_FETCH_BYTES = 5_000_000
 _MAX_FETCH_CHARS = 6000  # cap fetched text so a long page can't blow the token budget
+_MAX_PAGE_LINKS = 2000
 
 
 class _NotPublic(Exception):
@@ -111,7 +113,8 @@ class _DDGParser(HTMLParser):
 
 
 class _TextExtractor(HTMLParser):
-    """Reduce an HTML page to its visible text, dropping script/style/markup."""
+    """Reduce an HTML page to its visible text, dropping script/style/markup. ``links`` keeps
+    the addresses its anchors point to."""
 
     _SKIP = {"script", "style", "noscript", "head", "svg", "template"}
 
@@ -119,10 +122,13 @@ class _TextExtractor(HTMLParser):
         super().__init__()
         self._skip = 0
         self.parts: list[str] = []
+        self.links: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in self._SKIP:
             self._skip += 1
+        elif tag == "a" and (href := dict(attrs).get("href")):
+            self.links.append(href)
 
     def handle_endtag(self, tag: str) -> None:
         if tag in self._SKIP and self._skip:
@@ -135,13 +141,27 @@ class _TextExtractor(HTMLParser):
                 self.parts.append(t)
 
 
-def _page_text(raw: bytes, encoding: str, html: bool) -> str:
+def _page_text(raw: bytes, encoding: str, html: bool, url: str) -> tuple[str, set[str]]:
+    """The page's text and the addresses it links to."""
     body = raw.decode(encoding, "replace")
     if not html:
-        return body.strip()
+        return body.strip(), set()
     extractor = _TextExtractor()
     extractor.feed(body)
-    return "\n".join(extractor.parts).strip()
+    links = set()
+    for href in extractor.links[:_MAX_PAGE_LINKS]:
+        try:
+            links.add(urljoin(url, href.strip()))
+        except ValueError:
+            pass  # a malformed address on the page
+    return "\n".join(extractor.parts).strip(), links
+
+
+def _made_up(args: dict, ctx: ToolContext) -> bool:
+    url = args.get("url")
+    if not isinstance(url, str) or not url.strip().startswith(("http://", "https://")):
+        return False  # refused by the handler
+    return ctx.addresses is None or url.strip() not in ctx.addresses
 
 
 @registry.tool(
@@ -179,6 +199,8 @@ async def web_search(args: dict, ctx: ToolContext) -> ToolResult:
     results = [r for r in parser.results if r["url"]][:n]
     if not results:
         return ToolResult(False, "no results (DuckDuckGo may have rate-limited — retry)")
+    if ctx.addresses is not None:
+        ctx.addresses.add(r["url"] for r in results)
     lines = [
         f"{i}. {r['title']}\n   {r['url']}\n   {r['snippet']}".rstrip()
         for i, r in enumerate(results, 1)
@@ -190,7 +212,8 @@ async def web_search(args: dict, ctx: ToolContext) -> ToolResult:
     name="fetch_url",
     description=(
         "Fetch a web page (or a text/JSON URL) and return its readable text content, "
-        "truncated. Use after web_search to read a result in detail."
+        "truncated. Use after web_search to read a result in detail. An address that came "
+        "from neither the user, a search nor a fetched page needs the user's approval."
     ),
     parameters={
         "type": "object",
@@ -203,6 +226,7 @@ async def web_search(args: dict, ctx: ToolContext) -> ToolResult:
         },
         "required": ["url"],
     },
+    approval_when=_made_up,
 )
 async def fetch_url(args: dict, ctx: ToolContext) -> ToolResult:
     url = (args.get("url") or "").strip()
@@ -227,9 +251,11 @@ async def fetch_url(args: dict, ctx: ToolContext) -> ToolResult:
         return ToolResult(False, f"fetch failed: {exc}")
     cut_off = len(raw) > _MAX_FETCH_BYTES
     html = "html" in resp.headers.get("content-type", "").lower()
-    text = await asyncio.to_thread(
-        _page_text, bytes(raw[:_MAX_FETCH_BYTES]), resp.encoding or "utf-8", html
+    text, links = await asyncio.to_thread(
+        _page_text, bytes(raw[:_MAX_FETCH_BYTES]), resp.encoding or "utf-8", html, str(resp.url)
     )
+    if links and ctx.addresses is not None:
+        ctx.addresses.add(links)
     # The cap is expressed in characters, but the resource it protects is context TOKENS: a
     # CJK page tokenizes at ~1 token/char, so a plain [:cap] slice admitted ~4x the intended
     # context — one such page grew a turn by ~20k tokens and ground the whole machine into

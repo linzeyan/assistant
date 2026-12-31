@@ -6,6 +6,7 @@ import re
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from weakref import WeakValueDictionary
@@ -84,6 +85,8 @@ class Session:
     # reference block — without it the model forgets its own plan between turns and a multi-turn
     # task restarts from scratch.
     plan: list[dict] | None = None
+    # Link addresses of the last pages and searches (SeenAddresses). In memory only.
+    page_links: deque[set[str]] = field(default_factory=lambda: deque(maxlen=50))
     schema_version: int = SCHEMA_VERSION
     created_at: float = field(default_factory=_now)
     last_accessed_at: float = field(default_factory=_now)

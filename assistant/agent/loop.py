@@ -29,6 +29,7 @@ from .prompt import (
     wrap_referenced_paths,
     wrap_workspace_context,
 )
+from .seen_addresses import SeenAddresses
 from .session import Session
 from .tokens import cut_at_tokens, estimate_messages_tokens, estimate_tokens
 from .trace import TraceStep, TraceStore, TurnTrace
@@ -201,7 +202,10 @@ class AgentLoop:
         # isolated): the turn's model rides it — a tool that spawns model work (spawn_subagents)
         # must target the conversation's own model — and Telegram's per-chat cwd overrides the
         # desktop/HTTP default.
-        ctx = replace(self._ctx, model=model, approver=effective_approver)
+        ctx = replace(
+            self._ctx, model=model, approver=effective_approver,
+            addresses=SeenAddresses(session, self._ctx.addresses),
+        )
         if cwd is not None:
             ctx = replace(ctx, cwd=Path(cwd))
         grant_scope = (session.id, str(ctx.cwd))
@@ -468,6 +472,8 @@ class AgentLoop:
                         # S5: rules + ask-once decide allow/deny before any prompt; only an
                         # unresolved "ask" falls through to the interactive/policy approver.
                         decision = self._rule_decision(gate, tc["arguments"], grant_scope)
+                        if decision == "ask":  # an ask rule gates a safe tool too
+                            gate = replace(gate, needs_approval=True)
                         if decision == "allow":
                             run_it = True
                         elif decision == "deny":
@@ -731,18 +737,16 @@ class AgentLoop:
         """S5 permission decision: 'allow' (run without prompting), 'deny' (refuse), or 'ask'
         (defer to the interactive/policy approver). A matching deny wins first, for every tool
         — a rule denying ``read_file`` on ``*/.ssh/*`` must bind a tool that never asks. Then
-        safe tools and this conversation's exact grants allow; among the remaining rules the
-        last matching allow/ask wins; no match -> 'ask'."""
+        this conversation's exact grants allow; among the remaining rules the last matching
+        allow/ask wins; no match -> 'allow' for a safe tool, 'ask' for the others."""
         resource = resource_of(tool, arguments)
         if any(r.decision == "deny" and r.matches(tool.name, resource) for r in self._rules):
             return "deny"
-        if not tool.needs_approval:
-            return "allow"
         if self._ask_once and self._grant_key(tool, arguments, scope) in self._granted:
             return "allow"
-        decision = "ask"  # default when nothing matches
+        decision = "ask" if tool.needs_approval else "allow"  # default when nothing matches
         for rule in self._rules:
-            if rule.matches(tool.name, resource):
+            if rule.matches(tool.name, resource) and not rule.overreaches(tool.name, resource):
                 decision = rule.decision  # last-match-wins among allow/ask
         return decision
 

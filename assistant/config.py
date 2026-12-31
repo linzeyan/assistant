@@ -189,9 +189,11 @@ class Settings(BaseSettings):
     # --- agent behaviour ---
     approval_required: bool = True
     # Wildcard permission rules (S5): each is {action = "<tool-name glob>", resource =
-    # "<glob, default *>", decision = "allow|deny|ask"}. First match wins; no match falls
-    # through to the normal prompt. Lets the user pre-authorise safe tools or block dangerous
-    # ones without a prompt each time. In config.toml:
+    # "<glob, default *>", decision = "allow|deny|ask"}. A matching deny wins wherever it is
+    # listed, then the last matching allow/ask; no match falls through to the normal prompt.
+    # For a bash command that holds ; & | < > ` $( or a newline, an allow rule counts only when
+    # its resource is "*" or that exact command. Lets the user pre-authorise safe tools or block
+    # dangerous ones without a prompt each time. In config.toml:
     #   [[approval_rules]]
     #   action = "read_file"
     #   decision = "allow"

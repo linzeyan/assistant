@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from dataclasses import dataclass
 from fnmatch import fnmatch
@@ -19,6 +20,8 @@ _DECISIONS = frozenset({"allow", "deny", "ask"})
 # Argument keys that name the "resource" a tool acts on, most-specific first. Used to match
 # a rule's resource glob (a path for file tools, the command for bash, a URL for web).
 _RESOURCE_KEYS = ("path", "command", "url", "pattern", "name")
+# What can add another command, or a file to write, to a shell command line.
+_SHELL_JOINS = re.compile(r"[;&|\n`<>]|\$\(")
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,17 @@ class Rule:
 
     def matches(self, tool_name: str, resource: str) -> bool:
         return fnmatch(tool_name, self.action) and fnmatch(resource, self.resource)
+
+    def overreaches(self, tool_name: str, resource: str) -> bool:
+        """True when this allow rule matches a bash command only because its wildcard took in a
+        second command: ``make *`` matches ``make test; rm -rf ~``. A rule for exactly this
+        command, or for every command, says so itself."""
+        return (
+            self.decision == "allow"
+            and tool_name == "bash"
+            and self.resource not in ("*", "**", resource)
+            and _SHELL_JOINS.search(resource) is not None
+        )
 
     def is_blanket_deny(self, tool_name: str) -> bool:
         """True when this rule denies *every* resource for the tool — so the tool can never run

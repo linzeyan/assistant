@@ -6,7 +6,13 @@ import asyncio
 
 from assistant.tools import build_registry
 from assistant.tools.base import ToolContext
-from assistant.tools.web_tools import _clean_ddg, _DDGParser, _TextExtractor, fetch_url
+from assistant.tools.web_tools import (
+    _clean_ddg,
+    _DDGParser,
+    _page_text,
+    _TextExtractor,
+    fetch_url,
+)
 
 
 def test_web_tools_are_registered():
@@ -48,6 +54,20 @@ def test_text_extractor_drops_script_and_style():
     assert "var a" not in text and ".x{}" not in text
 
 
+def test_text_extractor_keeps_link_addresses_apart_from_the_text():
+    ex = _TextExtractor()
+    ex.feed('<p>Read <a href="/setup">the setup page</a> or <a name="x">this</a></p>')
+    assert ex.links == ["/setup"]
+    assert "/setup" not in "\n".join(ex.parts)
+
+
+def test_a_broken_link_does_not_cost_the_page():
+    page = b'<p>Hello</p><a href="http://[broken">x</a><a href=" b?q=1#top ">y</a>'
+    text, links = _page_text(page, "utf-8", True, "https://example.com/a")
+    assert text == "Hello\nx\ny"
+    assert links == {"https://example.com/b?q=1#top"}
+
+
 def test_fetch_url_rejects_non_http_without_network():
     res = asyncio.run(fetch_url({"url": "ftp://nope"}, ToolContext(cwd=".")))
     assert res.ok is False
@@ -58,6 +78,7 @@ class _FakeResp:
     def __init__(self, text: str, ctype: str = "text/plain"):
         self._body = text.encode()
         self.encoding = "utf-8"
+        self.url = "https://example.com"
         self.headers = {"content-type": ctype}
         self.sent = 0
 
@@ -120,7 +141,7 @@ def test_fetch_url_english_cap_unchanged(monkeypatch):
 
 
 def test_fetch_url_stops_downloading_a_huge_body(monkeypatch):
-    # WHY: nobody approves a fetch, so a link to a disk image must not be read into memory whole
+    # WHY: following a link asks nobody, so one to a disk image must not be read into memory whole
     # just to keep its first few thousand characters.
     import assistant.tools.web_tools as wt
 

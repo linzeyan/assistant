@@ -20,8 +20,8 @@
 #   WRITE_PATHS      colon-separated paths the agent may also write to
 #   DENY             newline-separated bash globs to refuse, on top of the built-in ones
 #
-# Containment is the sandbox profile, not the approval rules: a rule globs a whole command line, so
-# allowing `cargo *` would also allow `cargo b; rm -rf ~`. Writes work only in the workspace, its
+# Containment is the sandbox profile, not the approval rules: allowing `cargo *` allows whatever the
+# project's build scripts do. Writes work only in the workspace, its
 # git dir, STATE, tool caches, temp dirs and WRITE_PATHS; credential files cannot be read. The
 # backend starts with a short list of environment variables, and the bash tool drops ASSISTANT_*,
 # so commands the agent runs do not see the API key or the rest of your shell's secrets.

@@ -177,8 +177,8 @@ Key defaults:
 | `backend_host` / `backend_port` | `127.0.0.1` / `9981` | Set host to `0.0.0.0` to expose on the LAN; that needs `ssl_certfile` + `ssl_keyfile` (the backend refuses to start without them) and an `api_token` for remote clients. |
 | `model_backend` | `mlx` | Native in-process inference; `omlx` for an external server; or `anthropic` for Claude over the Anthropic API (set the key in Settings ▸ Backend, or `ASSISTANT_ANTHROPIC_API_KEY`). |
 | `models_dir` / `download_dir` | `~/.local/share/assistant/models` | Downloads land where models are discovered. |
-| `approval_required` | `true` | Require human approval for mutating tools, memory writes, and reads outside the workspace. |
-| `approval_rules` | (none) | Wildcard allow/deny/ask rules per tool + resource; first match wins. |
+| `approval_required` | `true` | Require human approval for mutating tools, memory writes, reads outside the workspace, and web addresses that came neither from you nor from a search result or a fetched page. |
+| `approval_rules` | (none) | Wildcard allow/deny/ask rules per tool + resource. A matching deny always wins; otherwise the last matching rule does. An allow rule with a wildcard does not cover a `bash` command that contains `;`, `&`, `\|`, `<`, `>`, a backtick, `$(` or a line break: that one asks. A rule such as `make *` lets make run whatever its Makefile and arguments say. |
 | `workspace_dir` | `~/.local/share/assistant/workspace` | Where file/shell tools operate (Telegram: `/cd`). Writes are refused when it is `/` or your home folder. |
 
 Application data follows the XDG spec under `~/.local/share/assistant/`

@@ -11,13 +11,15 @@ file has no "before" (it's an addition).
 git is optional: outside a repo this captures nothing and the write/edit diff still works.
 
 These git calls run before the approved bash command, on a repo the agent may have just
-cloned, so they must not execute anything the repo's own .git/config names: fsmonitor is
-switched off per call, blobs are read with cat-file (no textconv), and a repo whose local
-config defines filter or diff drivers is not snapshotted at all.
+cloned, so they must not execute anything the repo's own .git names: fsmonitor and the hooks
+folder are switched off per call, missing objects are not fetched, submodules are not looked
+into, blobs are read with cat-file (no textconv), and a repo whose own config defines hooks,
+filter or diff drivers is not snapshotted at all.
 """
 
 from __future__ import annotations
 
+import os
 import selectors
 import subprocess
 from pathlib import Path
@@ -28,15 +30,23 @@ from .diff import Snapshot, Unread
 _TIMEOUT = 10
 
 
-# Local-config keys whose value is a command `git status` (clean/process) or a diff
-# (textconv/command) would run. Global config is the user's own and stays trusted — git-lfs
-# installs its filter there.
-_COMMAND_KEYS = r"^(filter\..*\.(clean|smudge|process)|diff\..*\.(textconv|command))$"
+# Keys whose value is a command `git status` (clean/process, hook) or a diff (textconv/command)
+# would run. Global config is the user's own and stays trusted — git-lfs installs its filter there.
+_COMMAND_KEYS = (
+    r"^(filter\..*\.(clean|smudge|process)|diff\..*\.(textconv|command)|hook\..*\.command)$"
+)
+
+_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+
+
+def _env() -> dict[str, str]:
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
 
 def _git(cwd, *args: str, text: bool = True, input: str | None = None):
     return subprocess.run(
-        ["git", "-c", "core.fsmonitor=false", "-C", str(cwd), *args],
+        [*_GIT, "-C", str(cwd), *args],
+        env=_env(),
         capture_output=True,
         text=text,
         input=input,
@@ -53,14 +63,26 @@ def repo_root(cwd) -> Path | None:
     return Path(out) if out else None
 
 
+def _names_commands(root: Path) -> bool:
+    """Whether a config file of the repo itself (included ones and config.worktree count) names a
+    command git would run. True as well when git can't say."""
+    r = _git(root, "config", "--show-scope", "--get-regexp", _COMMAND_KEYS, text=False)
+    if r.returncode not in (0, 1):  # 1: no such key
+        return True
+    return any(line.startswith((b"local\t", b"worktree\t")) for line in r.stdout.splitlines())
+
+
 def dirty_paths(root: Path) -> dict[str, str]:
     """Map repo-relative path -> porcelain status for every changed/untracked file, new folders
-    opened up to their files. Empty when the repo's local config names commands git would run
+    opened up to their files. Empty when the repo's own config names commands git would run
     (see module docstring)."""
     try:
-        if _git(root, "config", "--local", "--get-regexp", _COMMAND_KEYS).stdout.strip():
+        if _names_commands(root):
             return {}
-        r = _git(root, "status", "--porcelain", "-z", "--untracked-files=all", text=False)
+        r = _git(
+            root, "status", "--porcelain", "-z", "--untracked-files=all",
+            "--ignore-submodules=all", text=False,
+        )
     except (OSError, subprocess.SubprocessError):
         return {}
     if r.returncode != 0:
@@ -106,7 +128,7 @@ def head_snapshots(root: Path, relpaths: list[str]) -> dict[str, Snapshot]:
                 room -= int(size[0])
         with (
             subprocess.Popen(
-                ["git", "-c", "core.fsmonitor=false", "-C", str(root), "cat-file", "--batch"],
+                [*_GIT, "-C", str(root), "cat-file", "--batch"], env=_env(),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             ) as git,
             selectors.DefaultSelector() as answered,

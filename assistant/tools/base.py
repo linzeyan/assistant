@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from assistant.agent.seen_addresses import SeenAddresses
     from assistant.agent.subagents import SubagentRunner
     from assistant.images.service import MediaService
     from assistant.memory.provider import MemoryProvider
@@ -56,6 +57,9 @@ class ToolContext:
     # forwarded through ``on_event`` to the parent's stream — the human the parent asks.
     approver: object | None = None
     on_event: "Callable[[dict], None] | None" = None
+    # Web addresses this conversation did not get from the model, set per run by the agent loop:
+    # fetch_url asks before it opens any other. None = nothing is known, so every one asks.
+    addresses: "SeenAddresses | None" = None
 
 
 def outside_reach(raw: object, ctx: ToolContext) -> bool:

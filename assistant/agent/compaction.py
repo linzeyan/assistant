@@ -46,8 +46,9 @@ _SUMMARY_USER = """Summarize the earlier conversation below into EXACTLY these M
 Earlier conversation:
 {transcript}"""
 
+SUMMARY_TAG = "<conversation-summary reference-only>"
 _SUMMARY_BANNER = (
-    "<conversation-summary reference-only>\n"
+    SUMMARY_TAG + "\n"
     "{what} were compacted to fit the context window. Summary of what came before:\n\n"
     "{summary}\n"
     "</conversation-summary>"

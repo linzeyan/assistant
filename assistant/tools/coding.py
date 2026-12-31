@@ -13,7 +13,9 @@ import io
 import os
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import replace
+from functools import cache
 from itertools import takewhile
 from pathlib import Path, PurePath
 
@@ -190,10 +192,38 @@ async def edit_file(args: dict, ctx: ToolContext) -> ToolResult:
     approval_when=_glob_escapes,
 )
 async def glob_files(args: dict, ctx: ToolContext) -> ToolResult:
-    matches = await _search(lambda paths: sorted(map(str, paths)), ctx.cwd.glob(args["pattern"]))
-    if not matches:
-        return ToolResult(True, "(no matches)")
-    return ToolResult(True, "\n".join(matches[:_MAX_MATCHES]))
+    asked = _glob_escapes(args, ctx)
+    folder_outside = cache(lambda folder: outside_reach(str(folder), ctx))
+    skipped: list[Path] = []
+
+    def outside(p: Path) -> bool:
+        return not asked and p != ctx.cwd and folder_outside(p.parent)
+
+    matches = await _search(
+        lambda paths: sorted(map(str, _without(paths, outside, skipped))),
+        ctx.cwd.glob(args["pattern"]),
+    )
+    return ToolResult(True, _with_skipped(matches[:_MAX_MATCHES], skipped))
+
+
+def _without(
+    paths: Iterator[Path], outside: Callable[[Path], bool], skipped: list[Path]
+) -> Iterator[Path]:
+    for p in paths:
+        if outside(p):
+            skipped.append(p)
+        else:
+            yield p
+
+
+def _with_skipped(found: list[str], skipped: list[Path]) -> str:
+    text = "\n".join(found) or "(no matches)"
+    if not skipped:
+        return text
+    return (
+        f"{text}\n[{len(skipped)} skipped: a link leads outside the workspace. Naming the file "
+        "(read_file, or grep with its path) asks the user for approval.]"
+    )
 
 
 async def _search(fn, paths: Iterator[Path]):
@@ -239,8 +269,15 @@ async def grep(args: dict, ctx: ToolContext) -> ToolResult:
         return ToolResult(False, f"bad regex: {exc}")
     root = _resolve(args["path"], ctx) if args.get("path") else ctx.cwd
     files = iter([root]) if _is_file(root) else root.rglob("*")
-    hits = await _search(lambda paths: _grep(rx, paths), files)
-    return ToolResult(True, "\n".join(hits) if hits else "(no matches)")
+    # A root outside the workspace was approved to get here.
+    reach = replace(ctx, read_roots=(*ctx.read_roots, root))
+    skipped: list[Path] = []
+
+    def outside(p: Path) -> bool:
+        return os.path.islink(p) and _is_file(p) and outside_reach(str(p), reach)
+
+    hits = await _search(lambda paths: _grep(rx, _without(paths, outside, skipped)), files)
+    return ToolResult(True, _with_skipped(hits, skipped))
 
 
 def _grep(rx: re.Pattern, paths: Iterator[Path]) -> list[str]:

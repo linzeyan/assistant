@@ -1,5 +1,5 @@
-"""Wildcard permission rules (S5): allow/deny/ask over (tool, resource), first-match-wins,
-plus ask-once-per-session. These encode WHY — a pre-authorised safe tool must not prompt, a
+"""Wildcard permission rules (S5): allow/deny/ask over (tool, resource), deny first and
+then the last match, plus ask-once-per-session. These encode WHY — a pre-authorised safe tool must not prompt, a
 denied dangerous one must not run, and an already-granted action must not nag again."""
 
 import pytest
@@ -109,6 +109,36 @@ def test_last_match_wins_among_non_deny():
     assert loop._rule_decision(_tool("bash"), {"command": "ls"}, _SCOPE) == "allow"  # only the first
 
 
+@pytest.mark.parametrize("more", [
+    "; touch x", " && touch x", " | sh", " &", "\ntouch x", " `touch x`", " $(touch x)",
+    " < in", " > out",
+])
+def test_fb20261231e_an_allow_rule_with_a_wildcard_covers_one_command_only(more):
+    # "make *" reads as "make may run"; the * also took in whatever the model put after it.
+    bash, command = _tool("bash"), f"make test{more}"
+
+    def decide(*rules):
+        return _loop(list(rules))._rule_decision(bash, {"command": command}, _SCOPE)
+
+    assert decide(Rule("bash", "make *", "allow")) == "ask"
+    assert decide(Rule("*", "mak[e] *", "allow")) == "ask"
+    # Rules that say this much on purpose, whichever side of the narrow one they are on.
+    for wide in (Rule("bash", "*", "allow"), Rule("bash", command, "allow")):
+        assert decide(wide) == "allow"
+        assert decide(wide, Rule("bash", "make *", "allow")) == "allow"
+    # A rule that holds the model back still reads the whole line.
+    assert decide(Rule("bash", "*", "allow"), Rule("bash", "make *", "ask")) == "ask"
+    assert decide(Rule("bash", "*", "allow"), Rule("bash", "make *", "deny")) == "deny"
+
+
+def test_a_wildcard_allow_rule_still_covers_a_plain_command():
+    loop = _loop([Rule("bash", "make *", "allow"), Rule("write_file", "/work/*", "allow")])
+    plain = {"command": "make test CC=clang $HOME"}
+    assert loop._rule_decision(_tool("bash"), plain, _SCOPE) == "allow"
+    odd_name = {"path": "/work/a;b & c.txt"}
+    assert loop._rule_decision(_tool("write_file"), odd_name, _SCOPE) == "allow"
+
+
 def test_ask_once_remembers_exact_resource_only():
     loop = _loop()  # no rules -> default ask
     tool, args = _tool("bash"), {"command": "make test"}
@@ -125,6 +155,14 @@ def test_deny_rule_binds_a_tool_that_needs_no_approval():
     read = _tool("read_file", needs_approval=False)
     assert loop._rule_decision(read, {"path": "/u/.ssh/id_rsa"}, _SCOPE) == "deny"
     assert loop._rule_decision(read, {"path": "/u/notes.txt"}, _SCOPE) == "allow"
+
+
+def test_ask_rule_binds_a_tool_that_needs_no_approval():
+    loop = _loop([Rule("fetch_url", "*", "ask"), Rule("fetch_url", "https://docs.*", "allow")])
+    fetch = _tool("fetch_url", needs_approval=False)
+    assert loop._rule_decision(fetch, {"url": "https://a.example"}, _SCOPE) == "ask"
+    assert loop._rule_decision(fetch, {"url": "https://docs.example"}, _SCOPE) == "allow"
+    assert loop._rule_decision(_tool("glob", False), {"pattern": "*"}, _SCOPE) == "allow"
 
 
 def test_ask_once_disabled_never_remembers():
