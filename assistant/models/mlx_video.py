@@ -22,6 +22,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from .mlx_engine import no_bundled_code
+
 # (fraction in [0, 1], short "step/total" label) — reported per denoising step.
 ProgressFn = Callable[[float, str], None]
 
@@ -236,7 +238,7 @@ class MlxVideoBackend(VideoService):
         # The lib exposes no progress callback, so to stream a per-step bar we temporarily
         # wrap the module-level tqdm it iterates over the diffusion steps with (desc=
         # "Diffusion"). Restored in finally so we never leave the lib's tqdm patched.
-        with _instrument_denoise_progress(_genmod, progress):
+        with no_bundled_code(), _instrument_denoise_progress(_genmod, progress):
             _genmod.generate_video(
                 model_dir=str(self._checkpoint),
                 prompt=prompt,

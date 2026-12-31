@@ -21,10 +21,12 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 from .reasoning import prompt_opens_think
@@ -371,14 +373,15 @@ def _apply_template(templater, messages: list[dict], tools, extra: dict) -> str:
     without tools would just fail the same way and mask the real cause. The previous blanket
     ``except TypeError`` swallowed exactly that, hiding the Qwen3.x tool_calls render bug.
     """
-    try:
-        return templater(
-            messages, tools=tools, add_generation_prompt=True, tokenize=False, **extra
-        )
-    except TypeError as exc:
-        if "tools" not in str(exc):  # not the "template doesn't accept tools" case — surface it
-            raise
-        return templater(messages, add_generation_prompt=True, tokenize=False, **extra)
+    with no_bundled_code():
+        try:
+            return templater(
+                messages, tools=tools, add_generation_prompt=True, tokenize=False, **extra
+            )
+        except TypeError as exc:
+            if "tools" not in str(exc):  # not the "template doesn't accept tools" case — surface it
+                raise
+            return templater(messages, add_generation_prompt=True, tokenize=False, **extra)
 
 
 def _fold_late_system(messages: list[dict]) -> list[dict]:
@@ -970,6 +973,77 @@ class SpeculativeVlmEngine(VlmChatEngine):
         return {"draft_model": self._draft_model, "draft_kind": self._draft_kind}
 
 
+def _refuse_bundled_code(path: Path) -> None:
+    """mlx-lm runs the Python file a checkpoint's config names as ``model_file``, without asking."""
+    from .mlx_discovery import _read_config
+
+    if _read_config(path).get("model_file") is not None:
+        raise _bundled_code_error("model_file in its config.json")
+
+
+def _bundled_code_error(named_by: str) -> ModelLoadError:
+    return ModelLoadError(
+        f"this model contains its own program code ({named_by}), and the app does not run code "
+        "that comes with a model. Pick another checkpoint."
+    )
+
+
+_loading = threading.local()  # .refused is set while this thread is inside no_bundled_code
+_fetch_module: Callable[..., str] | None = None  # transformers' own get_cached_module_file
+
+
+def _fetch_module_unless_loading(*args, **kwargs) -> str:
+    if not hasattr(_loading, "refused"):
+        return _fetch_module(*args, **kwargs)
+    _loading.refused.append(_bundled_code_error("auto_map in its config files"))
+    raise _loading.refused[-1]
+
+
+def _sandbox_templates() -> None:
+    """mlx-vlm renders the chat template of some model types with plain jinja, where it can reach
+    any Python function. From here on that is the sandbox transformers renders with."""
+    try:
+        import jinja2
+        from jinja2.sandbox import ImmutableSandboxedEnvironment
+    except ImportError:
+        return
+    jinja2.Environment = jinja2.Template.environment_class = ImmutableSandboxedEnvironment
+
+
+@contextmanager
+def no_bundled_code() -> Iterator[list[ModelLoadError]]:
+    """Every load and every chat template goes through this block, which runs no code that came
+    with the model.
+
+    transformers runs the Python file a checkpoint's ``auto_map`` names when its caller trusts the
+    checkpoint, and the mlx packages do that for many model types whatever we pass. Here it is
+    refused: a load that gets by with transformers' own classes works, any other fails with the
+    message above, also when the library raises an error of its own instead. The refusals are
+    yielded for a library that raises nothing."""
+    global _fetch_module
+    try:
+        from transformers import dynamic_module_utils
+    except ImportError:  # then none of the mlx packages loads anything
+        yield []
+        return
+    _sandbox_templates()
+    current = dynamic_module_utils.get_cached_module_file
+    if current is not _fetch_module_unless_loading:
+        _fetch_module = current
+        dynamic_module_utils.get_cached_module_file = _fetch_module_unless_loading
+    _loading.refused = refused = []
+    try:
+        yield refused
+    except Exception as exc:
+        if refused:
+            raise _bundled_code_error("auto_map in its config files") from exc
+        if type(exc).__name__ == "SecurityError":  # jinja's sandbox
+            raise _bundled_code_error("in its chat template") from exc
+        raise
+    finally:
+        del _loading.refused
+
+
 def _load_speculative(path: Path, draft_path: Path) -> SpeculativeVlmEngine:
     """Load a chat model paired with a speculative drafter (the per-model "draft" setting).
 
@@ -979,6 +1053,7 @@ def _load_speculative(path: Path, draft_path: Path) -> SpeculativeVlmEngine:
     validated structurally (hidden sizes), so a drafter for the wrong target fails loud here
     instead of generating garbage.
     """
+    _refuse_bundled_code(draft_path)
     engine = _load_vlm(path)
     try:
         from mlx_vlm.speculative.drafters import (
@@ -990,7 +1065,8 @@ def _load_speculative(path: Path, draft_path: Path) -> SpeculativeVlmEngine:
             "speculative decoding needs mlx-vlm with drafter support — update mlx-vlm "
             "in Settings ▸ Managed tools, or clear this model's draft setting."
         ) from exc
-    draft_model, draft_kind = load_drafter(str(draft_path))
+    with no_bundled_code():
+        draft_model, draft_kind = load_drafter(str(draft_path))
     validate_drafter_compatibility(engine._model, draft_model, draft_kind)
     log.info("loaded speculative drafter (%s): %s", draft_kind, draft_path)
     return SpeculativeVlmEngine(engine._model, engine._processor, draft_model, draft_kind)
@@ -1019,8 +1095,10 @@ def _package_too_old(exc: Exception, package: str) -> ModelLoadError | None:
 def _load_llm(path: Path) -> MlxEngine:
     from mlx_lm import load
 
+    _refuse_bundled_code(path)
     try:
-        model, tokenizer = load(str(path))
+        with no_bundled_code():
+            model, tokenizer = load(str(path))
     except Exception as exc:
         if too_old := _package_too_old(exc, "mlx-lm"):
             raise too_old from exc
@@ -1050,8 +1128,12 @@ def _load_vlm(path: Path) -> VlmChatEngine:
             'this is a vision-language model; install mlx-vlm to chat with it: '
             'uv pip install -e ".[vlm]"'
         ) from exc
+    _refuse_bundled_code(path)
     try:
-        model, processor = load(str(path))
+        with no_bundled_code():
+            model, processor = load(str(path))
+    except ModelLoadError:
+        raise
     except Exception as exc:
         if too_old := _package_too_old(exc, "mlx-vlm"):
             raise too_old from exc

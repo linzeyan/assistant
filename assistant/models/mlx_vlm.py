@@ -13,6 +13,8 @@ import asyncio
 import importlib.util
 from abc import ABC, abstractmethod
 
+from .mlx_engine import no_bundled_code
+
 
 class VisionService(ABC):
     @abstractmethod
@@ -45,12 +47,13 @@ class MlxVLMBackend(VisionService):
         from mlx_vlm.prompt_utils import apply_chat_template
         from mlx_vlm.utils import load_config
 
-        if self._cached is None:
-            model, processor = load(self._model)
-            self._cached = (model, processor, load_config(self._model))
-        model, processor, config = self._cached
-        formatted = apply_chat_template(
-            processor, config, prompt, num_images=len(image_paths)
-        )
+        with no_bundled_code():
+            if self._cached is None:
+                model, processor = load(self._model)
+                self._cached = (model, processor, load_config(self._model))
+            model, processor, config = self._cached
+            formatted = apply_chat_template(
+                processor, config, prompt, num_images=len(image_paths)
+            )
         output = generate(model, processor, formatted, image_paths, verbose=False)
         return output if isinstance(output, str) else str(output)

@@ -14,6 +14,8 @@ import uuid
 from abc import ABC, abstractmethod
 from pathlib import Path
 
+from .mlx_engine import no_bundled_code
+
 
 class AudioService(ABC):
     @abstractmethod
@@ -61,7 +63,8 @@ class MlxAudioBackend(AudioService):
         # Single integration point with mlx-audio STT.
         from mlx_audio.stt.generate import generate as stt_generate
 
-        result = stt_generate(model_path=self._stt_model, audio_path=audio_path)
+        with no_bundled_code():
+            result = stt_generate(model_path=self._stt_model, audio_path=audio_path)
         return getattr(result, "text", str(result))
 
     def _speak_sync(self, text: str) -> Path:
@@ -69,11 +72,15 @@ class MlxAudioBackend(AudioService):
         from mlx_audio.tts.generate import generate_audio
 
         prefix = self._dir / f"tts_{uuid.uuid4().hex[:8]}"
-        generate_audio(
-            text=text,
-            model_path=self._tts_model,
-            file_prefix=str(prefix),
-            audio_format="wav",
-            verbose=False,
-        )
-        return prefix.with_suffix(".wav")
+        with no_bundled_code() as refused:
+            generate_audio(
+                text=text,
+                model_path=self._tts_model,
+                file_prefix=str(prefix),
+                audio_format="wav",
+                verbose=False,
+            )
+        out = prefix.with_suffix(".wav")
+        if refused and not out.exists():  # generate_audio prints its errors and returns
+            raise refused[0]
+        return out

@@ -13,6 +13,8 @@ import asyncio
 import importlib.util
 from abc import ABC, abstractmethod
 
+from .mlx_engine import no_bundled_code
+
 
 class Embedder(ABC):
     @abstractmethod
@@ -47,7 +49,8 @@ class MlxEmbeddingBackend(Embedder):
         from mlx_embeddings import generate, load
 
         if self._cached is None:
-            self._cached = load(self._model)
+            with no_bundled_code():
+                self._cached = load(self._model)
         model, tokenizer = self._cached
         output = generate(model, tokenizer, texts)
         # ``text_embeds`` are L2-normalised pooled vectors; tolist() -> plain floats.

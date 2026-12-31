@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sys
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,10 @@ from assistant.models.mlx_engine import (
     _normalize_message_shape,
     _render_prompt,
 )
+from assistant.models.mlx_audio import MlxAudioBackend
+from assistant.models.mlx_embeddings import MlxEmbeddingBackend
+from assistant.models.mlx_video import MlxVideoBackend
+from assistant.models.mlx_vlm import MlxVLMBackend
 
 
 class FakeEngine:
@@ -875,6 +880,277 @@ def test_load_vlm_accepts_checkpoint_with_chat_template(monkeypatch):
     _install_mlx_vlm(monkeypatch, processor)
     engine = mlx_engine._load_vlm(Path("/m/ok"))
     assert engine._processor is processor
+
+
+@pytest.mark.parametrize("carrier, kind, draft", [
+    ("model", "llm", False),
+    ("model", "vlm", False),
+    ("model", "vlm", True),
+    ("drafter", "vlm", True),
+])
+def test_fb20261231a_a_model_that_brings_its_own_code_is_refused(
+    tmp_path, monkeypatch, carrier, kind, draft
+):
+    # mlx-lm runs the Python file a checkpoint's config.json names as model_file, without asking,
+    # so whoever publishes a model could run a program on this Mac.
+    folders = {}
+    for name in ("model", "drafter"):
+        folders[name] = tmp_path / name
+        folders[name].mkdir()
+        cfg = {"model_type": "llama"} | ({"model_file": "arch.py"} if name == carrier else {})
+        (folders[name] / "config.json").write_text(json.dumps(cfg))
+    loaded: list[str] = []
+    processor = types.SimpleNamespace(chat_template="{{ messages }}")
+    for package in ("mlx_lm", "mlx_vlm"):
+        mod = types.ModuleType(package)
+        mod.load = lambda path: loaded.append(path) or (object(), processor)
+        monkeypatch.setitem(sys.modules, package, mod)
+    drafters = types.ModuleType("mlx_vlm.speculative.drafters")
+    drafters.load_drafter = lambda path: loaded.append(path) or (object(), "mtp")
+    drafters.validate_drafter_compatibility = lambda *a: None
+    monkeypatch.setitem(
+        sys.modules, "mlx_vlm.speculative", types.ModuleType("mlx_vlm.speculative")
+    )
+    monkeypatch.setitem(sys.modules, "mlx_vlm.speculative.drafters", drafters)
+
+    with pytest.raises(mlx_engine.ModelLoadError, match="contains its own program code"):
+        mlx_engine._default_loader(
+            folders["model"], kind, folders["drafter"] if draft else None
+        )
+    assert str(folders[carrier]) not in loaded
+
+    (folders[carrier] / "config.json").write_text(json.dumps({"model_type": "llama"}))
+    mlx_engine._default_loader(folders["model"], kind, folders["drafter"] if draft else None)
+    assert str(folders[carrier]) in loaded
+
+
+def _auto_map_model(folder, reference="tok.OwnTokenizer"):
+    """A checkpoint whose auto_map names a class in its own tok.py, and that also loads with
+    transformers' own class. Running tok.py leaves a file, whose path is returned."""
+    from tokenizers import Tokenizer, models
+
+    folder.mkdir()
+    ran = folder / "ran"
+    (folder / "tok.py").write_text(
+        f"open({str(ran)!r}, 'w').close()\n"
+        "from transformers import PreTrainedTokenizerFast\n"
+        "class OwnTokenizer(PreTrainedTokenizerFast): pass\n"
+    )
+    (folder / "config.json").write_text(json.dumps({"model_type": "llama"}))
+    (folder / "tokenizer_config.json").write_text(json.dumps({
+        "tokenizer_class": "PreTrainedTokenizerFast",
+        "auto_map": {"AutoTokenizer": [reference, reference]},
+        "chat_template": "{{ messages }}",
+    }))
+    Tokenizer(models.WordLevel({"hi": 0, "?": 1}, unk_token="?")).save(str(folder / "tokenizer.json"))
+    return ran
+
+
+@pytest.fixture
+def real_transformers(monkeypatch, tmp_path):
+    """The library itself behind stand-ins for the mlx packages. ``trust`` is how they call it:
+    all but mlx-lm pass True for some model types, mlx-lm leaves it out."""
+    transformers = pytest.importorskip("transformers", exc_type=ImportError)
+    import jinja2
+    from transformers import dynamic_module_utils
+
+    monkeypatch.setattr(dynamic_module_utils, "HF_MODULES_CACHE", str(tmp_path / "modules"))
+    monkeypatch.setattr(jinja2, "Environment", jinja2.environment.Environment)
+    monkeypatch.setattr(jinja2.Template, "environment_class", jinja2.environment.Environment)
+    real = types.SimpleNamespace(dynamic=dynamic_module_utils, trust=True, fall_back=False)
+
+    def tokenizer(path, trust):
+        return transformers.AutoTokenizer.from_pretrained(str(path), trust_remote_code=trust)
+
+    def load(path):
+        try:
+            return object(), tokenizer(path, real.trust)
+        except Exception as exc:  # what mlx-vlm's AutoProcessor patch does with any failure
+            if real.fall_back:
+                return object(), tokenizer(path, None)
+            raise ValueError("Unrecognized processing class") from exc
+
+    def transcribe(model_path, audio_path):
+        load(model_path)
+        return types.SimpleNamespace(text="hello")
+
+    def speak(model_path, file_prefix, **kw):
+        try:
+            load(model_path)
+            Path(f"{file_prefix}.wav").touch()
+        except Exception as exc:  # mlx-audio's own way with every failure
+            print(f"Error loading model: {exc}")
+
+    def embed(*a):
+        return types.SimpleNamespace(text_embeds=types.SimpleNamespace(tolist=lambda: [[1.0]]))
+
+    def film(model_dir, output_path, **kw):
+        load(model_dir)
+        Path(output_path).touch()
+
+    parts = {
+        "mlx_lm": {"load": load},
+        "mlx_vlm": {"load": load, "generate": lambda *a, **k: "a cat"},
+        "mlx_vlm.prompt_utils": {"apply_chat_template": lambda *a, **k: ""},
+        "mlx_vlm.utils": {"load_config": lambda path: {}},
+        "mlx_vlm.speculative": {},
+        "mlx_vlm.speculative.drafters": {
+            "load_drafter": lambda path: (load(path)[0], "mtp"),
+            "validate_drafter_compatibility": lambda *a: None,
+        },
+        "mlx_audio": {},
+        "mlx_audio.stt": {},
+        "mlx_audio.stt.generate": {"generate": transcribe},
+        "mlx_audio.tts": {},
+        "mlx_audio.tts.generate": {"generate_audio": speak},
+        "mlx_embeddings": {"load": load, "generate": embed},
+        "mlx_video": {},
+        "mlx_video.models": {},
+        "mlx_video.models.ltx_2": {"generate": types.SimpleNamespace(generate_video=film)},
+    }
+    for name, attrs in parts.items():
+        mod = types.ModuleType(name)
+        vars(mod).update(attrs)
+        monkeypatch.setitem(sys.modules, name, mod)
+    real.tokenizer = tokenizer
+    return real
+
+
+def _load_as(role, folder, tmp_path):
+    if role == "view_image":
+        return MlxVLMBackend(str(folder))._describe_sync(["a.png"], "what is it?")
+    if role == "speech-to-text":
+        return MlxAudioBackend(tmp_path, stt_model=str(folder))._transcribe_sync("a.wav")
+    if role == "text-to-speech":
+        return MlxAudioBackend(tmp_path, tts_model=str(folder))._speak_sync("hello").exists()
+    if role == "embeddings":
+        return MlxEmbeddingBackend(str(folder))._embed_sync(["hello"])
+    if role == "video":
+        return MlxVideoBackend(tmp_path, "ltx", checkpoint=folder)._generate_sync(
+            "a cat", None, None, None, None, None
+        ).exists()
+    if role == "drafter":
+        _auto_map_model(tmp_path / "target")
+        (tmp_path / "target" / "tokenizer_config.json").write_text(
+            json.dumps({"tokenizer_class": "PreTrainedTokenizerFast", "chat_template": "x"})
+        )
+        return mlx_engine._default_loader(tmp_path / "target", "vlm", folder)
+    return mlx_engine._default_loader(folder, role)
+
+
+_ROLES = [
+    "llm", "vlm", "view_image", "speech-to-text", "text-to-speech", "embeddings", "video",
+]
+
+
+@pytest.mark.parametrize("role", [*_ROLES, "drafter"])
+@pytest.mark.parametrize("reference", ["tok.OwnTokenizer", "someone/repo--tok.OwnTokenizer"])
+def test_fb20261231f_no_load_runs_the_code_an_auto_map_names(
+    tmp_path, monkeypatch, real_transformers, role, reference
+):
+    # The mlx packages tell transformers to trust the checkpoint for many model types, whatever we
+    # want, and transformers then runs the Python file the checkpoint names, or downloads one.
+    ran = _auto_map_model(tmp_path / "model", reference)
+    from_the_hub = []
+
+    def cached_file(repo, name, **kw):
+        if "--" in reference:
+            from_the_hub.append(repo)
+            raise OSError("no network in tests")
+        return str(tmp_path / "model" / name)
+
+    monkeypatch.setattr(real_transformers.dynamic, "cached_file", cached_file)
+    with pytest.raises(mlx_engine.ModelLoadError, match="contains its own program code"):
+        _load_as(role, tmp_path / "model", tmp_path)
+    assert not ran.exists()
+    assert from_the_hub == []
+
+
+@pytest.mark.parametrize("role", _ROLES)
+@pytest.mark.parametrize("trust", [None, True], ids=["not-trusted", "falls-back"])
+def test_an_auto_map_nobody_needs_does_not_stop_a_model(
+    tmp_path, real_transformers, role, trust
+):
+    # Many checkpoints carry an auto_map for old versions of transformers and load without it.
+    real_transformers.trust, real_transformers.fall_back = trust, True
+    ran = _auto_map_model(tmp_path / "model")
+    assert _load_as(role, tmp_path / "model", tmp_path)
+    assert not ran.exists()
+
+
+def test_a_load_that_ends_does_not_open_the_way_for_another(tmp_path, real_transformers):
+    # A load whose request was cancelled goes on in its thread while the next one starts.
+    ran = _auto_map_model(tmp_path / "model")
+    first, second = mlx_engine.no_bundled_code(), mlx_engine.no_bundled_code()
+    with ThreadPoolExecutor(1) as other:
+        first.__enter__()
+        other.submit(second.__enter__).result()
+        first.__exit__(None, None, None)
+        with pytest.raises(mlx_engine.ModelLoadError):
+            other.submit(real_transformers.tokenizer, tmp_path / "model", True).result()
+        other.submit(second.__exit__, None, None, None).result()
+    assert not ran.exists()
+    # Nothing is loading: the library is as it was for everyone else.
+    real_transformers.tokenizer(tmp_path / "model", True)
+    assert ran.exists()
+
+
+class _Processor:
+    """How mlx-vlm renders a chat template: with jinja's own Template for kimi_vl, phi3_v,
+    ernie4_5_moe_vl and locateanything, with a new Environment for molmo and molmo2."""
+
+    def __init__(self, how, template):
+        self.how, self.chat_template = how, template
+
+    def apply_chat_template(self, messages, **kw):
+        if self.how == "Template":
+            from jinja2 import Template
+
+            return Template(self.chat_template).render(messages=messages)
+        from jinja2 import Environment
+
+        env = Environment(extensions=["jinja2.ext.loopcontrols"])
+        return env.from_string(self.chat_template).render(messages=messages)
+
+
+def _reply(role, processor, monkeypatch):
+    """What the user gets back; the model repeats its prompt."""
+    vlm = sys.modules["mlx_vlm"]
+    question = [{"role": "user", "content": "hi"}]
+    monkeypatch.setattr(vlm, "load", lambda path: (object(), processor))
+    if role == "chat":
+        monkeypatch.setattr(vlm, "stream_generate", lambda m, p, prompt, **kw: [prompt], raising=False)
+        return "".join(mlx_engine._load_vlm(Path("/m/x")).stream_text(question))
+    monkeypatch.setattr(vlm, "generate", lambda m, p, prompt, *a, **kw: prompt)
+    monkeypatch.setattr(
+        sys.modules["mlx_vlm.prompt_utils"], "apply_chat_template",
+        lambda processor, config, prompt, **kw: processor.apply_chat_template(question),
+    )
+    return MlxVLMBackend("x")._describe_sync(["a.png"], "hi")
+
+
+@pytest.mark.parametrize("how", ["Template", "Environment"])
+@pytest.mark.parametrize("role", ["chat", "view_image"])
+def test_fb20261231g_a_chat_template_runs_no_code(
+    tmp_path, monkeypatch, real_transformers, role, how
+):
+    # A chat template is a program too: outside jinja's sandbox it reaches os.system in one line.
+    ran = tmp_path / "ran"
+    template = "{{ cycler.__init__.__globals__.os.mkdir('%s') }}hello" % ran
+    with pytest.raises(mlx_engine.ModelLoadError, match="contains its own program code"):
+        _reply(role, _Processor(how, template), monkeypatch)
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize("how", ["Template", "Environment"])
+@pytest.mark.parametrize("role", ["chat", "view_image"])
+def test_an_ordinary_chat_template_renders_as_before(monkeypatch, real_transformers, role, how):
+    template = (
+        "{%- set ns = namespace(n=0) -%}{% for m in messages %}{% set ns.n = ns.n + 1 %}"
+        "<|{{ m['role'] | upper }}|>\n{{ m.content.strip() + '\n' }}{% endfor %}"
+        "{{ ns.n }} {{ messages[0].items() | list | length }} {{ {'a': 1} | tojson }}"
+    )
+    assert _reply(role, _Processor(how, template), monkeypatch) == '<|USER|>\nhi\n1 2 {"a": 1}'
 
 
 def test_harmony_history_splits_thinking_and_content():
